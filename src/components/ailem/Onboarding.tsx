@@ -19,6 +19,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { LanguagePicker } from "@/components/ailem/LanguagePicker";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
+import { BrandLogo } from "@/components/ailem/BrandLogo";
 import { Orb } from "@/components/ailem/Orb";
 import { Avatar, Button, Checkbox, Toggle } from "@/components/ailem/primitives";
 import { useT } from "@/i18n";
@@ -81,12 +82,7 @@ export function Onboarding({
         <div className="mx-auto flex min-h-0 w-full max-w-lg flex-1 flex-col">
           <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-[max(0.75rem,env(safe-area-inset-top))]">
             {screen === "welcome" ? (
-              <div className="flex min-w-0 items-center gap-2.5 pl-1" aria-label="AILEM">
-                <Emblem size={30} />
-                <span className="truncate text-lg font-extrabold tracking-[-0.03em] text-ink">
-                  AILEM
-                </span>
-              </div>
+              <BrandLogo size={34} className="ml-1" />
             ) : (
               <RoundBtn label={t("ob.back")} onClick={back}>
                 <ArrowLeft className="size-5" strokeWidth={1.75} />
@@ -151,17 +147,6 @@ function RoundBtn({
     >
       {children}
     </button>
-  );
-}
-
-function Emblem({ size = 56 }: { size?: number }) {
-  // Placeholder emblem, same as the header: replace when the final emblem file is supplied.
-  return (
-    <span
-      className="shrink-0 rounded-full border-forest border-r-transparent"
-      style={{ width: size, height: size, borderWidth: size * 0.16 }}
-      aria-hidden
-    />
   );
 }
 

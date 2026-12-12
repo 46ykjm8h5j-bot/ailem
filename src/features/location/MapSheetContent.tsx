@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowUpDown,
   BatteryCharging,
   BatteryLow,
   BatteryMedium,
@@ -9,24 +10,27 @@ import {
   ChevronRight,
   Clock,
   Crosshair,
+  ExternalLink,
   Home,
   MapPin,
   Navigation,
   PauseCircle,
   Pencil,
+  Phone,
   Plus,
   Radio,
   Route,
   School,
+  Search,
   ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
   WifiOff,
+  X,
 } from "lucide-react";
 import { Button, SegmentedControl, Skeleton } from "@/components/ailem/primitives";
 import type { Snap } from "@/components/ailem/BottomSheet";
-import { SosHoldButton } from "@/features/safety/SafetyMapControls";
-import type { SosEvent } from "@/features/safety/types";
+import { sanitizeTelHref } from "@/features/safety/logic";
+import { Sticker } from "@/features/stickers/Sticker";
 import { useT } from "@/i18n";
 import type { Dict } from "@/i18n/en";
 import type { PingRow, PlaceKind, SavedPlaceRow } from "@/integrations/firebase/types";
@@ -35,15 +39,21 @@ import { PingSeenBadge } from "./PingUI";
 import { readHistory } from "./history.functions";
 import type { HistoryResult, TripSummary } from "./history";
 import {
+  buildDirectionsUrl,
+  filterMembersByQuery,
   findContainingPlace,
   formatApproxSpeed,
   formatFreshnessLabel,
+  formatMemberStatusLine,
+  getMemberIllustrationEmoji,
+  getMemberIllustrationStatusKey,
   initialsFromName,
   isMutedState,
   isSustainedMoving,
   membersInsidePlace,
   memberVisualState,
   roleLabelKey,
+  sortMembersLiveFirst,
   type MapMemberView,
   type MemberVisualState,
 } from "./mapHelpers";
@@ -202,21 +212,17 @@ export type MapSheetContentProps = {
   sampleTrips?: HistoryResult | undefined;
   onSelectMember: (memberId: string, expandHalf?: boolean) => void;
   onSelectPlace: (placeId: string, expandHalf?: boolean) => void;
+  onClearSelection?: (() => void) | undefined;
   onCenterMember: (memberId: string) => void;
   onCenterPlace: (placeId: string) => void;
   onOpenSettings: () => void;
   onOpenPlacesSheet: () => void;
   onOpenHistorySheet: (memberId: string) => void;
   onSnapChange: (snap: Snap) => void;
+  onPauseSharing?: ((preset: "1h" | "until_morning") => Promise<void> | void) | undefined;
   canPingMember?: ((member: MapMemberView) => boolean) | undefined;
   latestPingToMember?: ((memberId: string) => PingRow | null) | undefined;
   onOpenPingSheet?: ((memberId: string) => void) | undefined;
-  activeOwnSos?: SosEvent | null | undefined;
-  onSosHoldComplete?: (() => void) | undefined;
-  onOpenActiveSos?: (() => void) | undefined;
-  onOpenCheckIn?: (() => void) | undefined;
-  onOpenAlerts?: (() => void) | undefined;
-  unreadAlertsCount?: number | undefined;
 };
 
 export function MapSheetContent({
@@ -239,31 +245,31 @@ export function MapSheetContent({
   sampleTrips,
   onSelectMember,
   onSelectPlace,
+  onClearSelection,
   onCenterMember,
   onCenterPlace,
   onOpenSettings,
   onOpenPlacesSheet,
   onOpenHistorySheet,
   onSnapChange,
+  onPauseSharing,
   canPingMember,
   latestPingToMember,
   onOpenPingSheet,
-  activeOwnSos = null,
-  onSosHoldComplete,
-  onOpenActiveSos,
-  onOpenCheckIn,
-  onOpenAlerts,
-  unreadAlertsCount = 0,
 }: MapSheetContentProps) {
   const { t, lang } = useT();
   const [tripDays, setTripDays] = useState<7 | 30>(7);
   const [selectedTrip, setSelectedTrip] = useState<TripSummary | null>(null);
+  const [peopleQuery, setPeopleQuery] = useState("");
+  const [sortLiveFirst, setSortLiveFirst] = useState(true);
+  const [pauseBusy, setPauseBusy] = useState(false);
+
+  const explicitSelectedMember = selectedMemberId
+    ? (members.find((m) => m.id === selectedMemberId) ?? null)
+    : null;
 
   const selectedMember =
-    members.find((m) => m.id === selectedMemberId) ??
-    members.find((m) => m.id === meId) ??
-    members[0] ??
-    null;
+    explicitSelectedMember ?? members.find((m) => m.id === meId) ?? members[0] ?? null;
 
   const selectedPlace = selectedPlaceId
     ? (places.find((p) => p.id === selectedPlaceId) ?? null)
@@ -281,6 +287,11 @@ export function MapSheetContent({
   });
 
   const tripsResult = sampleTrips ?? (tripsQuery.data?.ok ? tripsQuery.data : null);
+
+  const displayedPeople = useMemo(() => {
+    const ordered = sortLiveFirst ? sortMembersLiveFirst(members, serverNowMs) : members;
+    return filterMembersByQuery(ordered, places, peopleQuery, serverNowMs);
+  }, [members, places, peopleQuery, sortLiveFirst, serverNowMs]);
 
   const sharingSummaryText = (() => {
     if (!settings) return t("loc.loading");
@@ -322,6 +333,16 @@ export function MapSheetContent({
   const formatSpeed = (mps: number | null) =>
     mps === null ? t("loc.unknown") : formatApproxSpeed(mps, lang, t);
 
+  const triggerQuickPause = async (preset: "1h" | "until_morning") => {
+    if (!onPauseSharing || pauseBusy) return;
+    setPauseBusy(true);
+    try {
+      await onPauseSharing(preset);
+    } finally {
+      setPauseBusy(false);
+    }
+  };
+
   if (loading) {
     return (
       <div
@@ -340,58 +361,133 @@ export function MapSheetContent({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* PEEK VIEW: horizontally scrollable member chips + sharing status line + honesty note */}
+      {/* PEEK VIEW: Selected compact person summary OR horizontal family chips + sharing line + honesty notes */}
       {snap === "peek" && (
         <div
           className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pb-[calc(5.75rem+env(safe-area-inset-bottom))]"
           data-testid="sheet-peek-content"
         >
-          <div
-            className="no-scrollbar flex shrink-0 gap-2 overflow-x-auto pb-0.5"
-            role="list"
-            aria-label={t("loc.tab.people")}
-          >
-            {members.map((m) => {
-              const state = memberVisualState(m, serverNowMs);
-              const place = findContainingPlace(m.lat, m.lng, places);
-              const secondary =
-                state === "live" && place ? place.name : formatFreshnessLabel(m, serverNowMs, t);
-              const isSelected = selectedMemberId === m.id && !selectedPlaceId;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="listitem"
-                  data-testid={`member-chip-${m.id}`}
-                  aria-pressed={isSelected}
-                  onClick={() => onSelectMember(m.id, true)}
-                  className={cn(
-                    "pressable flex min-h-12 max-w-[248px] shrink-0 items-center gap-2.5 rounded-2xl border px-3 py-1.5 text-left transition-colors",
-                    isSelected
-                      ? "border-forest/40 bg-mint/70"
-                      : "border-hairline bg-surface hover:bg-surface-strong/80",
-                  )}
-                >
-                  <MemberAvatarBadge member={m} state={state} isMe={m.id === meId} size={34} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-bold leading-tight text-ink">
-                      {m.name}
-                      {m.id === meId ? ` (${t("map.you")})` : ""}
-                    </span>
-                    <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <span className="min-w-0 truncate">{secondary}</span>
-                      {typeof m.batteryLevel === "number" && (
-                        <span className="inline-flex shrink-0 items-center gap-1">
-                          <span aria-hidden>·</span>
-                          <BatteryIndicator level={m.batteryLevel} charging={m.batteryCharging} />
-                        </span>
-                      )}
-                    </span>
-                  </span>
-                </button>
+          {explicitSelectedMember && !selectedPlace ? (
+            (() => {
+              const state = memberVisualState(explicitSelectedMember, serverNowMs);
+              const containing = findContainingPlace(
+                explicitSelectedMember.lat,
+                explicitSelectedMember.lng,
+                places,
               );
-            })}
-          </div>
+              const statusLine = formatMemberStatusLine(
+                explicitSelectedMember,
+                containing,
+                serverNowMs,
+                lang,
+                t,
+              );
+              const telHref = sanitizeTelHref(explicitSelectedMember.phone);
+              return (
+                <div
+                  data-testid="peek-selected-person"
+                  className="flex min-h-14 items-center gap-2.5 rounded-2xl border border-forest/30 bg-mint/45 px-3 py-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSnapChange("half")}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <MemberAvatarBadge
+                      member={explicitSelectedMember}
+                      state={state}
+                      isMe={explicitSelectedMember.id === meId}
+                      size={38}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-extrabold text-ink">
+                          {explicitSelectedMember.name}
+                          {explicitSelectedMember.id === meId ? ` (${t("map.you")})` : ""}
+                        </span>
+                        {typeof explicitSelectedMember.batteryLevel === "number" && (
+                          <BatteryIndicator
+                            level={explicitSelectedMember.batteryLevel}
+                            charging={explicitSelectedMember.batteryCharging}
+                          />
+                        )}
+                      </span>
+                      <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                        {statusLine}
+                      </span>
+                    </span>
+                  </button>
+                  {telHref && (
+                    <a
+                      href={telHref}
+                      data-testid="peek-call-link"
+                      aria-label={`${t("loc.call")} ${explicitSelectedMember.name}`}
+                      className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-card text-forest shadow-soft"
+                    >
+                      <Phone className="size-4" aria-hidden />
+                    </a>
+                  )}
+                  {onClearSelection && (
+                    <button
+                      type="button"
+                      onClick={onClearSelection}
+                      aria-label={t("loc.back")}
+                      className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-card text-muted-foreground hover:text-ink"
+                    >
+                      <X className="size-4" aria-hidden />
+                    </button>
+                  )}
+                </div>
+              );
+            })()
+          ) : (
+            <div
+              className="no-scrollbar flex shrink-0 gap-2 overflow-x-auto pb-0.5"
+              role="list"
+              aria-label={t("loc.tab.people")}
+            >
+              {members.map((m) => {
+                const state = memberVisualState(m, serverNowMs);
+                const place = findContainingPlace(m.lat, m.lng, places);
+                const secondary =
+                  state === "live" && place ? place.name : formatFreshnessLabel(m, serverNowMs, t);
+                const isSelected = selectedMemberId === m.id && !selectedPlaceId;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="listitem"
+                    data-testid={`member-chip-${m.id}`}
+                    aria-pressed={isSelected}
+                    onClick={() => onSelectMember(m.id, true)}
+                    className={cn(
+                      "pressable flex min-h-12 max-w-[248px] shrink-0 items-center gap-2.5 rounded-2xl border px-3 py-1.5 text-left transition-colors",
+                      isSelected
+                        ? "border-forest/40 bg-mint/70"
+                        : "border-hairline bg-surface hover:bg-surface-strong/80",
+                    )}
+                  >
+                    <MemberAvatarBadge member={m} state={state} isMe={m.id === meId} size={34} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-bold leading-tight text-ink">
+                        {m.name}
+                        {m.id === meId ? ` (${t("map.you")})` : ""}
+                      </span>
+                      <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <span className="min-w-0 truncate">{secondary}</span>
+                        {typeof m.batteryLevel === "number" && (
+                          <span className="inline-flex shrink-0 items-center gap-1">
+                            <span aria-hidden>·</span>
+                            <BatteryIndicator level={m.batteryLevel} charging={m.batteryCharging} />
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <button
             type="button"
@@ -407,48 +503,6 @@ export function MapSheetContent({
             </span>
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           </button>
-
-          {(onSosHoldComplete || onOpenCheckIn || onOpenAlerts) && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                {onOpenCheckIn && (
-                  <button
-                    type="button"
-                    data-testid="map-checkin-btn"
-                    onClick={onOpenCheckIn}
-                    className="pressable inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-mint/70 px-3.5 text-xs font-bold text-forest"
-                  >
-                    <ShieldCheck className="size-4 shrink-0" aria-hidden />
-                    <span>{t("m6.checkin.quickBtn")}</span>
-                  </button>
-                )}
-                {onOpenAlerts && (
-                  <button
-                    type="button"
-                    data-testid="map-alerts-btn"
-                    aria-label={t("m6.alerts.openAria")}
-                    onClick={onOpenAlerts}
-                    className="pressable relative inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-3 text-xs font-bold text-ink"
-                  >
-                    <Bell className="size-4 shrink-0 text-forest" aria-hidden />
-                    <span>{t("m6.alerts.title")}</span>
-                    {unreadAlertsCount > 0 && (
-                      <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-forest px-1 text-[10px] font-bold text-white">
-                        {unreadAlertsCount > 9 ? "9+" : unreadAlertsCount}
-                      </span>
-                    )}
-                  </button>
-                )}
-              </div>
-              {onSosHoldComplete && (
-                <SosHoldButton
-                  activeSos={activeOwnSos}
-                  onHoldComplete={onSosHoldComplete}
-                  onOpenActive={() => onOpenActiveSos?.()}
-                />
-              )}
-            </div>
-          )}
 
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-1 text-[11px] text-muted-foreground">
             <span>{t("loc.updatesWhileOpen")}</span>
@@ -546,6 +600,15 @@ export function MapSheetContent({
                       >
                         {t("loc.centerOnMap")}
                       </Button>
+                      <a
+                        href={buildDirectionsUrl(selectedPlace.lat, selectedPlace.lng)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="pressable inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full bg-surface px-4 text-sm font-bold text-ink"
+                      >
+                        <ExternalLink className="size-4 shrink-0" aria-hidden />
+                        <span>{t("loc.directions")}</span>
+                      </a>
                       {isAdult && (
                         <Button
                           variant="soft"
@@ -562,7 +625,7 @@ export function MapSheetContent({
               })()}
             </div>
           ) : selectedMember ? (
-            <div className="space-y-4" data-testid={`person-card-${selectedMember.id}`}>
+            <div className="space-y-3.5" data-testid={`person-card-${selectedMember.id}`}>
               {(() => {
                 const state = memberVisualState(selectedMember, serverNowMs);
                 const containing = findContainingPlace(
@@ -572,6 +635,13 @@ export function MapSheetContent({
                 );
                 const moving = state === "live" && isSustainedMoving(selectedMember.speedMps);
                 const freshnessText = formatFreshnessLabel(selectedMember, serverNowMs, t);
+                const illustrationKey = getMemberIllustrationStatusKey(
+                  selectedMember,
+                  state,
+                  containing,
+                );
+                const telHref = sanitizeTelHref(selectedMember.phone);
+                const isOwnCard = selectedMember.id === meId;
                 const placeDisplay = containing
                   ? containing.name
                   : resolvedAddress
@@ -587,7 +657,7 @@ export function MapSheetContent({
                         <MemberAvatarBadge
                           member={selectedMember}
                           state={state}
-                          isMe={selectedMember.id === meId}
+                          isMe={isOwnCard}
                           size={52}
                         />
                         <div className="min-w-0">
@@ -595,7 +665,7 @@ export function MapSheetContent({
                             <h2 className="truncate text-lg font-extrabold text-ink">
                               {selectedMember.name}
                             </h2>
-                            {selectedMember.id === meId && (
+                            {isOwnCard && (
                               <span className="text-xs font-semibold text-muted-foreground">
                                 ({t("map.you")})
                               </span>
@@ -612,16 +682,26 @@ export function MapSheetContent({
                                 {t("loc.moving")}
                               </span>
                             )}
+                            {typeof selectedMember.batteryLevel === "number" && (
+                              <span className="rounded-full bg-surface px-2.5 py-0.5">
+                                <BatteryIndicator
+                                  level={selectedMember.batteryLevel}
+                                  charging={selectedMember.batteryCharging}
+                                />
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
-                      {typeof selectedMember.batteryLevel === "number" && (
-                        <div className="rounded-full bg-surface px-2.5 py-1">
-                          <BatteryIndicator
-                            level={selectedMember.batteryLevel}
-                            charging={selectedMember.batteryCharging}
-                          />
-                        </div>
+
+                      {illustrationKey && (
+                        <span
+                          data-testid="member-illustration"
+                          aria-hidden="true"
+                          className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-surface shadow-soft"
+                        >
+                          <Sticker name={illustrationKey} size={32} className="ailem-sticker" />
+                        </span>
                       )}
                     </div>
 
@@ -648,6 +728,15 @@ export function MapSheetContent({
                         </div>
                       )}
 
+                      {!placeDisplay && selectedMember.hereSince && (
+                        <p className="text-xs font-medium text-muted-foreground">
+                          {t("loc.hereSince").replace(
+                            "{time}",
+                            formatShortTime(selectedMember.hereSince),
+                          )}
+                        </p>
+                      )}
+
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5">
                           <Clock className="size-3.5 shrink-0" aria-hidden />
@@ -658,7 +747,7 @@ export function MapSheetContent({
                         {moving && typeof selectedMember.speedMps === "number" && (
                           <>
                             <span aria-hidden>·</span>
-                            <span className="tabular-nums font-medium text-ink">
+                            <span className="font-medium text-ink tabular-nums">
                               {formatApproxSpeed(selectedMember.speedMps, lang, t)}
                             </span>
                           </>
@@ -672,6 +761,43 @@ export function MapSheetContent({
                           )}
                       </div>
                     </div>
+
+                    {selectedMember.placeEventsToday &&
+                      selectedMember.placeEventsToday.length > 0 && (
+                        <div
+                          data-testid="member-today-events"
+                          className="rounded-2xl bg-surface px-3.5 py-2.5"
+                        >
+                          <p className="mb-1.5 text-[11px] font-bold text-muted-foreground">
+                            {t("loc.todayEvents")}
+                          </p>
+                          <ul className="space-y-1">
+                            {selectedMember.placeEventsToday.slice(0, 4).map((ev) => (
+                              <li
+                                key={ev.id}
+                                className="flex items-center justify-between gap-2 text-xs text-ink"
+                              >
+                                <span className="truncate font-medium">
+                                  {(ev.kind === "arrived"
+                                    ? t("loc.arrivedAtPlace")
+                                    : t("loc.leftPlace")
+                                  ).replace("{place}", ev.placeName)}
+                                </span>
+                                <span className="shrink-0 text-muted-foreground tabular-nums">
+                                  {formatShortTime(ev.occurredAt)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                    {selectedMember.alertPrefsEnabled && (
+                      <div className="flex items-center gap-2 rounded-2xl bg-mint/45 px-3.5 py-2 text-xs font-semibold text-forest">
+                        <Bell className="size-3.5 shrink-0" aria-hidden />
+                        <span>{t("loc.alertPrefsHint")}</span>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-2">
                       <Button
@@ -692,9 +818,59 @@ export function MapSheetContent({
                       >
                         {t("loc.viewRoute")}
                       </Button>
+                      {selectedMember.lat !== null && selectedMember.lng !== null && (
+                        <a
+                          href={buildDirectionsUrl(selectedMember.lat, selectedMember.lng)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid="member-directions-link"
+                          className={cn(
+                            "pressable inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-surface px-3 text-sm font-bold text-ink",
+                            !telHref && "col-span-2",
+                          )}
+                        >
+                          <ExternalLink className="size-4 shrink-0" aria-hidden />
+                          <span>{t("loc.directions")}</span>
+                        </a>
+                      )}
+                      {telHref && (
+                        <a
+                          href={telHref}
+                          data-testid="member-call-link"
+                          className="pressable inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-surface px-3 text-sm font-bold text-ink"
+                        >
+                          <Phone className="size-4 shrink-0 text-forest" aria-hidden />
+                          <span>{t("loc.call")}</span>
+                        </a>
+                      )}
                     </div>
 
-                    {selectedMember.id !== meId &&
+                    {isOwnCard && onPauseSharing && settings?.state === "sharing" && (
+                      <div className="flex flex-wrap gap-2" data-testid="own-quick-pause-row">
+                        <Button
+                          variant="soft"
+                          icon={PauseCircle}
+                          disabled={pauseBusy}
+                          data-testid="quick-pause-1h"
+                          onClick={() => void triggerQuickPause("1h")}
+                          className="flex-1 px-3 text-xs"
+                        >
+                          {t("loc.pause1h")}
+                        </Button>
+                        <Button
+                          variant="soft"
+                          icon={PauseCircle}
+                          disabled={pauseBusy}
+                          data-testid="quick-pause-morning"
+                          onClick={() => void triggerQuickPause("until_morning")}
+                          className="flex-1 px-3 text-xs"
+                        >
+                          {t("loc.pauseMorning")}
+                        </Button>
+                      </div>
+                    )}
+
+                    {!isOwnCard &&
                       (() => {
                         const canPing = canPingMember ? canPingMember(selectedMember) : true;
                         const latestPing = latestPingToMember?.(selectedMember.id) ?? null;
@@ -762,56 +938,100 @@ export function MapSheetContent({
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-[calc(6.25rem+env(safe-area-inset-bottom))]">
             {fullTab === "people" && (
               <div className="space-y-3">
-                <ul className="divide-y divide-hairline">
-                  {members.map((m) => {
-                    const state = memberVisualState(m, serverNowMs);
-                    const place = findContainingPlace(m.lat, m.lng, places);
-                    const freshnessText = formatFreshnessLabel(m, serverNowMs, t);
-                    const isSelected = selectedMemberId === m.id;
-                    return (
-                      <li key={m.id}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectMember(m.id, true)}
-                          className={cn(
-                            "pressable flex min-h-[68px] w-full items-center gap-3 rounded-2xl px-2 py-2.5 text-left transition-colors",
-                            isSelected && "bg-mint/50",
-                          )}
-                        >
-                          <MemberAvatarBadge
-                            member={m}
-                            state={state}
-                            isMe={m.id === meId}
-                            size={44}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-[15px] font-bold text-ink">
-                                {m.name}
-                              </span>
-                              {m.id === meId && (
-                                <span className="shrink-0 text-xs text-muted-foreground">
-                                  ({t("map.you")})
+                <div className="flex items-center gap-2">
+                  <div className="relative min-w-0 flex-1">
+                    <Search
+                      className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden
+                    />
+                    <input
+                      type="search"
+                      value={peopleQuery}
+                      onChange={(e) => setPeopleQuery(e.target.value)}
+                      placeholder={t("loc.searchPeople")}
+                      aria-label={t("loc.searchPeople")}
+                      data-testid="map-people-search"
+                      className="min-h-11 w-full rounded-full border border-hairline bg-surface pl-10 pr-4 text-sm text-ink placeholder:text-muted-foreground focus:border-forest focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={sortLiveFirst}
+                    aria-label={t("loc.sortLiveFirst")}
+                    data-testid="map-people-sort"
+                    onClick={() => setSortLiveFirst((s) => !s)}
+                    className={cn(
+                      "pressable inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-bold",
+                      sortLiveFirst
+                        ? "border-forest/35 bg-mint/70 text-forest"
+                        : "border-hairline bg-surface text-muted-foreground",
+                    )}
+                  >
+                    <ArrowUpDown className="size-3.5 shrink-0" aria-hidden />
+                    <span className="hidden sm:inline">{t("loc.sortLiveFirst")}</span>
+                  </button>
+                </div>
+
+                {displayedPeople.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-muted-foreground">
+                    {t("loc.noSearchMatches")}
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-hairline">
+                    {displayedPeople.map((m) => {
+                      const state = memberVisualState(m, serverNowMs);
+                      const place = findContainingPlace(m.lat, m.lng, places);
+                      const freshnessText = formatFreshnessLabel(m, serverNowMs, t);
+                      const isSelected = selectedMemberId === m.id;
+                      return (
+                        <li key={m.id}>
+                          <button
+                            type="button"
+                            data-testid={`person-row-${m.id}`}
+                            onClick={() => onSelectMember(m.id, true)}
+                            className={cn(
+                              "pressable flex min-h-[68px] w-full items-center gap-3 rounded-2xl px-2 py-2.5 text-left transition-colors",
+                              isSelected && "bg-mint/50",
+                            )}
+                          >
+                            <MemberAvatarBadge
+                              member={m}
+                              state={state}
+                              isMe={m.id === meId}
+                              size={44}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate text-[15px] font-bold text-ink">
+                                  {m.name}
                                 </span>
-                              )}
+                                {m.id === meId && (
+                                  <span className="shrink-0 text-xs text-muted-foreground">
+                                    ({t("map.you")})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-2">
+                                <StatusBadge state={state} />
+                                <span className="truncate text-xs text-muted-foreground">
+                                  {place && state === "live"
+                                    ? `${place.name} · ${freshnessText}`
+                                    : freshnessText}
+                                </span>
+                              </div>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2">
-                              <StatusBadge state={state} />
-                              <span className="truncate text-xs text-muted-foreground">
-                                {place && state === "live"
-                                  ? `${place.name} · ${freshnessText}`
-                                  : freshnessText}
-                              </span>
-                            </div>
-                          </div>
-                          {typeof m.batteryLevel === "number" && (
-                            <BatteryIndicator level={m.batteryLevel} charging={m.batteryCharging} />
-                          )}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                            {typeof m.batteryLevel === "number" && (
+                              <BatteryIndicator
+                                level={m.batteryLevel}
+                                charging={m.batteryCharging}
+                              />
+                            )}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
 
                 <button
                   type="button"

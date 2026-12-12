@@ -3,6 +3,9 @@
  * from here must show the "Sample" label. Text is referenced by translation key.
  */
 import type { Dict } from "@/i18n/en";
+import type { InboxPreviewItem } from "@/lib/inboxPreview";
+import type { ChatMessageItem, ChatPreviewRole, ChatThreadMeta } from "@/lib/messagesPreview";
+import type { MomentGradient, MomentIllustration, MomentReactionKind } from "@/lib/momentsPreview";
 
 type Key = keyof Dict;
 export type Tone = "mint" | "blue" | "peach" | "lavender";
@@ -18,6 +21,108 @@ export const family: Person[] = [
 export const moments = [
   { personId: "rashad", isNew: true },
   { personId: "ali", isNew: false },
+];
+
+export type SampleMomentItem = {
+  id: string;
+  timeAgoKey: Key;
+  captionKey?: Key;
+  gradient: MomentGradient;
+  illustration: MomentIllustration;
+  expiresHoursLeft?: number;
+  isChildPost?: boolean;
+};
+
+export type SampleMomentGroup = {
+  personId: string;
+  isNew: boolean;
+  items: SampleMomentItem[];
+};
+
+export const momentGroups: SampleMomentGroup[] = [
+  {
+    personId: "leyla",
+    isNew: true,
+    items: [
+      {
+        id: "mom-leyla-1",
+        timeAgoKey: "mom.sample.time.2h",
+        captionKey: "mom.sample.cap.tea",
+        gradient: "sunrise",
+        illustration: "teaTable",
+        expiresHoursLeft: 21,
+      },
+      {
+        id: "mom-leyla-2",
+        timeAgoKey: "mom.sample.time.4h",
+        captionKey: "mom.sample.cap.garden",
+        gradient: "orchard",
+        illustration: "gardenPot",
+        expiresHoursLeft: 21,
+      },
+    ],
+  },
+  {
+    personId: "rashad",
+    isNew: true,
+    items: [
+      {
+        id: "mom-rashad-1",
+        timeAgoKey: "mom.sample.time.35m",
+        captionKey: "mom.sample.cap.park",
+        gradient: "meadow",
+        illustration: "parkWalk",
+      },
+      {
+        id: "mom-rashad-2",
+        timeAgoKey: "mom.sample.time.2h",
+        captionKey: "mom.sample.cap.sunset",
+        gradient: "breeze",
+        illustration: "teaTable",
+      },
+    ],
+  },
+  {
+    personId: "ali",
+    isNew: false,
+    items: [
+      {
+        id: "mom-ali-1",
+        timeAgoKey: "mom.sample.time.1h",
+        captionKey: "mom.sample.cap.study",
+        gradient: "twilight",
+        illustration: "studyDesk",
+        isChildPost: true,
+      },
+      {
+        id: "mom-ali-2",
+        timeAgoKey: "mom.sample.time.4h",
+        captionKey: "mom.sample.cap.football",
+        gradient: "meadow",
+        illustration: "footballField",
+        isChildPost: true,
+      },
+    ],
+  },
+];
+
+export type SampleMomentViewer = {
+  personId: string;
+  reaction?: MomentReactionKind;
+  timeAgoKey: Key;
+};
+
+export const momentSeenBy: SampleMomentViewer[] = [
+  { personId: "rashad", reaction: "heart", timeAgoKey: "mom.sample.time.15m" },
+  { personId: "ali", reaction: "thumbs", timeAgoKey: "mom.sample.time.1h" },
+];
+
+export const momentReplyKeys: Key[] = [
+  "mom.reply.1",
+  "mom.reply.2",
+  "mom.reply.3",
+  "mom.reply.4",
+  "mom.reply.5",
 ];
 
 export type Scope = "me" | "family";
@@ -691,3 +796,517 @@ export const purchaseRequests: PurchaseRequest[] = [
   },
   { id: "book", titleKey: "youth.sample.book", amount: 1000, status: "bought" },
 ];
+
+/** Family Inbox & Notifications Center design preview items (all 11 types a–k). */
+export type SampleInboxItem = InboxPreviewItem & {
+  titleKey: Key;
+  subtitleKey: Key;
+  detailKey: Key;
+  timeKey: Key;
+  amountLabel?: string;
+};
+
+export const inboxItems: SampleInboxItem[] = [
+  {
+    id: "inb-sos",
+    type: "sos_alert",
+    category: "safety",
+    personId: "leyla",
+    day: "today",
+    needsAction: true,
+    initialUnread: true,
+    pinned: true,
+    titleKey: "inb.item.sos.title",
+    subtitleKey: "inb.item.sos.sub",
+    detailKey: "inb.item.sos.detail",
+    timeKey: "inb.time.justNow",
+  },
+  {
+    id: "inb-purchase",
+    type: "purchase_request",
+    category: "requests",
+    personId: "ali",
+    day: "today",
+    needsAction: true,
+    initialUnread: true,
+    titleKey: "inb.item.purchase.title",
+    subtitleKey: "inb.item.purchase.sub",
+    detailKey: "inb.item.purchase.detail",
+    timeKey: "inb.time.10m",
+    amountLabel: "85 ₼",
+  },
+  {
+    id: "inb-allowance",
+    type: "allowance_paid",
+    category: "money",
+    personId: "ali",
+    day: "today",
+    needsAction: false,
+    initialUnread: true,
+    titleKey: "inb.item.allowance.title",
+    subtitleKey: "inb.item.allowance.sub",
+    detailKey: "inb.item.allowance.detail",
+    timeKey: "inb.time.45m",
+  },
+  {
+    id: "inb-invite",
+    type: "event_invite",
+    category: "calendar",
+    personId: "rashad",
+    day: "today",
+    needsAction: true,
+    initialUnread: true,
+    titleKey: "inb.item.invite.title",
+    subtitleKey: "inb.item.invite.sub",
+    detailKey: "inb.item.invite.detail",
+    timeKey: "inb.time.2h",
+  },
+  {
+    id: "inb-conflict",
+    type: "conflict_notice",
+    category: "calendar",
+    personId: "leyla",
+    day: "today",
+    needsAction: true,
+    initialUnread: true,
+    titleKey: "inb.item.conflict.title",
+    subtitleKey: "inb.item.conflict.sub",
+    detailKey: "inb.item.conflict.detail",
+    timeKey: "inb.time.3h",
+  },
+  {
+    id: "inb-task",
+    type: "task_assigned",
+    category: "tasks",
+    personId: "ali",
+    day: "yesterday",
+    needsAction: true,
+    initialUnread: true,
+    titleKey: "inb.item.task.title",
+    subtitleKey: "inb.item.task.sub",
+    detailKey: "inb.item.task.detail",
+    timeKey: "inb.time.yesterday",
+  },
+  {
+    id: "inb-ping",
+    type: "ping_received",
+    category: "pings",
+    personId: "rashad",
+    day: "yesterday",
+    needsAction: true,
+    initialUnread: false,
+    titleKey: "inb.item.ping.title",
+    subtitleKey: "inb.item.ping.sub",
+    detailKey: "inb.item.ping.detail",
+    timeKey: "inb.time.yesterday",
+  },
+  {
+    id: "inb-arrival",
+    type: "arrival_alert",
+    category: "safety",
+    personId: "ali",
+    day: "yesterday",
+    needsAction: false,
+    initialUnread: false,
+    titleKey: "inb.item.arrival.title",
+    subtitleKey: "inb.item.arrival.sub",
+    detailKey: "inb.item.arrival.detail",
+    timeKey: "inb.time.yesterday",
+  },
+  {
+    id: "inb-grocery",
+    type: "grocery_reminder",
+    category: "tasks",
+    personId: "leyla",
+    day: "earlier",
+    needsAction: false,
+    initialUnread: false,
+    titleKey: "inb.item.grocery.title",
+    subtitleKey: "inb.item.grocery.sub",
+    detailKey: "inb.item.grocery.detail",
+    timeKey: "inb.time.2d",
+  },
+  {
+    id: "inb-ayla",
+    type: "ayla_suggestion",
+    category: "ayla",
+    personId: "ali",
+    day: "earlier",
+    needsAction: true,
+    initialUnread: true,
+    titleKey: "inb.item.ayla.title",
+    subtitleKey: "inb.item.ayla.sub",
+    detailKey: "inb.item.ayla.detail",
+    timeKey: "inb.time.2d",
+  },
+  {
+    id: "inb-summary",
+    type: "weekly_summary",
+    category: "ayla",
+    personId: "leyla",
+    day: "earlier",
+    needsAction: false,
+    initialUnread: false,
+    dismissible: true,
+    titleKey: "inb.item.summary.title",
+    subtitleKey: "inb.item.summary.sub",
+    detailKey: "inb.item.summary.detail",
+    timeKey: "inb.time.3d",
+  },
+];
+
+/** Family Messaging design preview samples (NO purple tones: mint, blue, peach only). */
+export type ChatMember = {
+  id: string;
+  nameKey?: Key;
+  fixedName?: string;
+  initials: string;
+  tone: "mint" | "blue" | "peach";
+  role: ChatPreviewRole;
+  elderFriendly?: boolean;
+};
+
+export const chatMembers: ChatMember[] = [
+  { id: "leyla", fixedName: "Leyla", initials: "L", tone: "mint", role: "adult" },
+  { id: "rashad", fixedName: "Rashad", initials: "R", tone: "blue", role: "adult" },
+  { id: "ali", fixedName: "Əli", initials: "Ə", tone: "peach", role: "child" },
+  {
+    id: "grandma",
+    nameKey: "chat.member.grandma",
+    initials: "G",
+    tone: "blue",
+    role: "adult",
+    elderFriendly: true,
+  },
+];
+
+export const chatMemberById = (id: string) => chatMembers.find((m) => m.id === id);
+
+export type SampleChatThread = ChatThreadMeta & {
+  titleKey?: Key;
+  fixedTitle?: string;
+  lastPreviewKey?: Key;
+  lastTimeKey?: Key;
+  memberRoles?: Record<string, "owner" | "adult" | "teen" | "child">;
+};
+
+export const chatThreads: SampleChatThread[] = [
+  {
+    id: "chat-family",
+    isGroup: true,
+    titleKey: "chat.thread.ourFamily",
+    memberIds: ["leyla", "rashad", "ali", "grandma"],
+    initialPinned: true,
+    initialMuted: false,
+    initialUnreadCount: 2,
+    lastPreviewKind: "event",
+    lastPreviewKey: "chat.preview.family",
+    lastTime: "14:22",
+    memberRoles: {
+      leyla: "owner",
+      rashad: "adult",
+      ali: "child",
+      grandma: "adult",
+    },
+  },
+  {
+    id: "chat-parents",
+    isGroup: true,
+    titleKey: "chat.thread.parents",
+    memberIds: ["leyla", "rashad"],
+    initialPinned: true,
+    initialMuted: false,
+    initialUnreadCount: 1,
+    lastPreviewKind: "text",
+    lastPreviewKey: "chat.preview.parents",
+    lastTime: "12:15",
+    memberRoles: {
+      leyla: "owner",
+      rashad: "adult",
+    },
+  },
+  {
+    id: "chat-ali",
+    isGroup: false,
+    fixedTitle: "Əli",
+    memberIds: ["leyla", "ali"],
+    initialPinned: false,
+    initialMuted: false,
+    initialUnreadCount: 1,
+    lastPreviewKind: "voice",
+    lastPreviewKey: "chat.preview.ali",
+    lastTime: "11:40",
+  },
+  {
+    id: "chat-leyla",
+    isGroup: false,
+    fixedTitle: "Leyla",
+    memberIds: ["rashad", "leyla"],
+    initialPinned: false,
+    initialMuted: true,
+    initialUnreadCount: 0,
+    lastPreviewKind: "photo",
+    lastPreviewKey: "chat.preview.leyla",
+    lastTime: "Yesterday",
+    lastTimeKey: "chat.day.yesterday",
+  },
+  {
+    id: "chat-grandma",
+    isGroup: false,
+    elderFriendly: true,
+    titleKey: "chat.member.grandma",
+    memberIds: ["leyla", "grandma"],
+    initialPinned: false,
+    initialMuted: false,
+    initialUnreadCount: 0,
+    lastPreviewKind: "text",
+    lastPreviewKey: "chat.preview.grandma",
+    lastTime: "Yesterday",
+    lastTimeKey: "chat.day.yesterday",
+  },
+];
+
+export type SampleChatMessage = Omit<
+  ChatMessageItem,
+  | "text"
+  | "fileName"
+  | "fileMeta"
+  | "locationTitle"
+  | "locationSub"
+  | "eventTitle"
+  | "eventTime"
+  | "photoTitle"
+> & {
+  textKey?: Key;
+  rawText?: string;
+  translationsByLang?: Record<"az" | "en" | "ru" | "tr", string>;
+  fileNameKey?: Key;
+  fileMetaKey?: Key;
+  locationTitleKey?: Key;
+  locationSubKey?: Key;
+  eventTitleKey?: Key;
+  eventTimeKey?: Key;
+  photoTitleKey?: Key;
+  photoPalette?: "meadow" | "sunrise" | "breeze";
+};
+
+export const chatMessagesByThread: Record<string, SampleChatMessage[]> = {
+  "chat-family": [
+    {
+      id: "m-fam-sys",
+      chatId: "chat-family",
+      senderId: "system",
+      kind: "system",
+      day: "earlier",
+      time: "09:10",
+      textKey: "chat.sample.sysJoined",
+      reactions: [],
+    },
+    {
+      id: "m-fam-text",
+      chatId: "chat-family",
+      senderId: "rashad",
+      kind: "text",
+      day: "yesterday",
+      time: "18:05",
+      textKey: "chat.sample.plain",
+      reactions: [{ kind: "thumbs", count: 2, reactedByMe: true }],
+    },
+    {
+      id: "m-fam-mixed",
+      chatId: "chat-family",
+      senderId: "grandma",
+      kind: "text",
+      day: "yesterday",
+      time: "18:40",
+      rawText: "Sabah məktəbə gedəndə, пожалуйста don't forget the art folder!",
+      translationsByLang: {
+        az: "Sabah məktəbə gedəndə, zəhmət olmasa rəsm qovluğunu unutmayın!",
+        en: "When going to school tomorrow, please don't forget the art folder!",
+        ru: "Завтра, когда пойдёте в школу, пожалуйста, не забудьте папку для рисования!",
+        tr: "Yarın okula giderken lütfen resim dosyasını unutmayın!",
+      },
+      reactions: [{ kind: "heart", count: 3, reactedByMe: false }],
+    },
+    {
+      id: "m-fam-long",
+      chatId: "chat-family",
+      senderId: "leyla",
+      kind: "long_text",
+      day: "today",
+      time: "09:15",
+      textKey: "chat.sample.long",
+      status: "seen",
+      seenByNames: ["Rashad", "Əli", "Grandma"],
+      reactions: [],
+    },
+    {
+      id: "m-fam-reply",
+      chatId: "chat-family",
+      senderId: "ali",
+      kind: "reply",
+      replyToId: "m-fam-long",
+      day: "today",
+      time: "09:24",
+      textKey: "chat.sample.reply",
+      reactions: [{ kind: "laugh", count: 1, reactedByMe: false }],
+    },
+    {
+      id: "m-fam-photo",
+      chatId: "chat-family",
+      senderId: "leyla",
+      kind: "photo",
+      day: "today",
+      time: "10:12",
+      textKey: "chat.sample.photoCaption",
+      photoTitleKey: "chat.sample.photoTitle",
+      photoPalette: "meadow",
+      status: "seen",
+      seenByNames: ["Rashad", "Əli"],
+      reactions: [{ kind: "wow", count: 2, reactedByMe: false }],
+    },
+    {
+      id: "m-fam-voice",
+      chatId: "chat-family",
+      senderId: "ali",
+      kind: "voice",
+      day: "today",
+      time: "11:30",
+      textKey: "chat.type.voice",
+      voiceDurationSec: 18,
+      voiceHeights: [28, 54, 82, 46, 92, 64, 38, 76, 88, 50, 68, 42, 84, 58, 34, 62, 48, 30],
+      reactions: [],
+    },
+    {
+      id: "m-fam-file",
+      chatId: "chat-family",
+      senderId: "rashad",
+      kind: "file",
+      day: "today",
+      time: "12:08",
+      textKey: "chat.sample.fileCaption",
+      fileNameKey: "chat.sample.fileName",
+      fileMetaKey: "chat.sample.fileMeta",
+      reactions: [],
+    },
+    {
+      id: "m-fam-loc",
+      chatId: "chat-family",
+      senderId: "leyla",
+      kind: "location",
+      day: "today",
+      time: "13:45",
+      textKey: "chat.sample.locationCaption",
+      locationTitleKey: "chat.sample.locationTitle",
+      locationSubKey: "chat.sample.locationSub",
+      status: "delivered",
+      seenByNames: ["Rashad"],
+      reactions: [],
+    },
+    {
+      id: "m-fam-event",
+      chatId: "chat-family",
+      senderId: "leyla",
+      kind: "event",
+      day: "today",
+      time: "14:22",
+      textKey: "chat.sample.eventCaption",
+      eventTitleKey: "chat.sample.eventTitle",
+      eventTimeKey: "chat.sample.eventTime",
+      rsvp: null,
+      status: "sent",
+      seenByNames: [],
+      reactions: [{ kind: "heart", count: 1, reactedByMe: true }],
+    },
+  ],
+  "chat-parents": [
+    {
+      id: "m-par-1",
+      chatId: "chat-parents",
+      senderId: "rashad",
+      kind: "text",
+      day: "today",
+      time: "11:50",
+      textKey: "chat.sample.parents1",
+      reactions: [],
+    },
+    {
+      id: "m-par-2",
+      chatId: "chat-parents",
+      senderId: "leyla",
+      kind: "text",
+      day: "today",
+      time: "12:15",
+      textKey: "chat.sample.parents2",
+      status: "seen",
+      seenByNames: ["Rashad"],
+      reactions: [{ kind: "thumbs", count: 1, reactedByMe: true }],
+    },
+  ],
+  "chat-ali": [
+    {
+      id: "m-ali-1",
+      chatId: "chat-ali",
+      senderId: "ali",
+      kind: "voice",
+      day: "today",
+      time: "11:40",
+      textKey: "chat.type.voice",
+      voiceDurationSec: 12,
+      voiceHeights: [32, 60, 74, 48, 86, 52, 70, 40, 78, 56, 44, 64, 36, 50],
+      reactions: [],
+    },
+  ],
+  "chat-leyla": [
+    {
+      id: "m-ley-1",
+      chatId: "chat-leyla",
+      senderId: "leyla",
+      kind: "photo",
+      day: "yesterday",
+      time: "17:10",
+      textKey: "chat.sample.photoCaption",
+      photoTitleKey: "chat.sample.photoTitle",
+      photoPalette: "sunrise",
+      status: "seen",
+      reactions: [],
+    },
+  ],
+  "chat-grandma": [
+    {
+      id: "m-gma-1",
+      chatId: "chat-grandma",
+      senderId: "grandma",
+      kind: "text",
+      day: "yesterday",
+      time: "16:20",
+      textKey: "chat.sample.grandma1",
+      reactions: [{ kind: "heart", count: 1, reactedByMe: true }],
+    },
+  ],
+};
+
+export const chatSharedMediaTabs = {
+  media: [
+    {
+      id: "sm-1",
+      titleKey: "chat.sample.photoTitle" as Key,
+      metaKey: "chat.sample.mediaDate1" as Key,
+    },
+    {
+      id: "sm-2",
+      titleKey: "chat.sample.mediaTitle2" as Key,
+      metaKey: "chat.sample.mediaDate2" as Key,
+    },
+  ],
+  files: [
+    { id: "sf-1", titleKey: "chat.sample.fileName" as Key, metaKey: "chat.sample.fileMeta" as Key },
+  ],
+  links: [
+    {
+      id: "sl-1",
+      titleKey: "chat.sample.linkTitle" as Key,
+      metaKey: "chat.sample.linkDomain" as Key,
+    },
+  ],
+};

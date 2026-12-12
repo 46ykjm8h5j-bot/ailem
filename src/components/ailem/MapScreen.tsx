@@ -125,6 +125,9 @@ export function MapScreen({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [placesOpen, setPlacesOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [checkInOpen, setCheckInOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [sosOpen, setSosOpen] = useState(false);
 
   const places = useMemo(
     () =>
@@ -144,6 +147,8 @@ export function MapScreen({
     const p1 = sample.family[0];
     const p2 = sample.family[1];
     const p3 = sample.family[2];
+    const homeName = t("map.place.home");
+    const schoolName = t("map.place.school");
     return [
       {
         id: p1?.id ?? "leyla",
@@ -157,6 +162,14 @@ export function MapScreen({
         batteryLevel: 84,
         batteryCharging: true,
         hereSince: new Date(SAMPLE_NOW - 45 * 60_000).toISOString(),
+        placeEventsToday: [
+          {
+            id: "demo-ev-1",
+            placeName: homeName,
+            kind: "arrived",
+            occurredAt: new Date(SAMPLE_NOW - 45 * 60_000).toISOString(),
+          },
+        ],
       },
       {
         id: p2?.id ?? "rashad",
@@ -182,6 +195,14 @@ export function MapScreen({
         batteryLevel: 63,
         batteryCharging: false,
         speedMps: 5.2,
+        placeEventsToday: [
+          {
+            id: "demo-ev-2",
+            placeName: schoolName,
+            kind: "left",
+            occurredAt: new Date(SAMPLE_NOW - 12 * 60_000).toISOString(),
+          },
+        ],
       },
       {
         id: p3?.id ?? "ali",
@@ -196,7 +217,7 @@ export function MapScreen({
         batteryCharging: false,
       },
     ];
-  }, [sharingState]);
+  }, [sharingState, t]);
 
   // Pick preview identity based on selected preview role (in-memory only)
   const meMember = useMemo(() => {
@@ -333,6 +354,11 @@ export function MapScreen({
         onOpenPlacesSheet={() => setPlacesOpen(true)}
         onOpenHistorySheet={() => setHistoryOpen(true)}
         onStartSharing={() => setSharingState("sharing")}
+        onPauseSharing={() => setSharingState("paused")}
+        onOpenCheckIn={() => setCheckInOpen(true)}
+        onOpenAlerts={() => setAlertsOpen(true)}
+        onSosHoldComplete={() => setSosOpen(true)}
+        unreadAlertsCount={1}
         outgoingPings={outgoingPings}
         incomingBannerPing={incomingBannerPing}
         sentToastVisible={sentToastVisible}
@@ -411,6 +437,48 @@ export function MapScreen({
         <div className="space-y-3">
           <h2 className="text-xl font-extrabold text-ink">{t("loc.history")}</h2>
           <p className="text-xs text-muted-foreground">{t("loc.tripApprox")}</p>
+          <p className="text-sm text-muted-foreground">{t("map.previewNote")}</p>
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={checkInOpen && active}
+        onClose={() => setCheckInOpen(false)}
+        label={t("m6.checkin.title")}
+        initial="half"
+      >
+        <div className="space-y-3 pb-4">
+          <h2 className="text-xl font-extrabold text-ink">{t("m6.checkin.title")}</h2>
+          <p className="text-sm text-muted-foreground">{t("map.previewNote")}</p>
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={alertsOpen && active}
+        onClose={() => setAlertsOpen(false)}
+        label={t("m6.alerts.title")}
+        initial="half"
+      >
+        <div className="space-y-3 pb-4">
+          <h2 className="text-xl font-extrabold text-ink">{t("m6.alerts.title")}</h2>
+          <p className="text-sm text-muted-foreground">{t("map.previewNote")}</p>
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={sosOpen && active}
+        onClose={() => setSosOpen(false)}
+        label={t("m6.sos.confirmTitle")}
+        initial="half"
+      >
+        <div className="space-y-3 pb-4">
+          <h2 className="text-xl font-extrabold text-ink">{t("m6.sos.confirmTitle")}</h2>
+          <a
+            href="tel:112"
+            className="pressable inline-flex min-h-11 w-full items-center justify-center rounded-full bg-amber-800 px-4 text-sm font-bold text-white"
+          >
+            {t("m6.honesty.call112")}
+          </a>
           <p className="text-sm text-muted-foreground">{t("map.previewNote")}</p>
         </div>
       </BottomSheet>

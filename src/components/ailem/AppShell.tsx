@@ -8,7 +8,9 @@ import {
   Sparkles,
   WalletCards,
 } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
+import { BrandLogo } from "@/components/ailem/BrandLogo";
 import { AiScreen } from "@/components/ailem/AiScreen";
 import { CalendarScreen } from "@/components/ailem/CalendarScreen";
 import { FinanceScreen } from "@/components/ailem/FinanceScreen";
@@ -20,6 +22,7 @@ import { Onboarding } from "@/components/ailem/Onboarding";
 import { Orb } from "@/components/ailem/Orb";
 import { Button, IconButton, SegmentedControl } from "@/components/ailem/primitives";
 import { LanguagePicker } from "@/components/ailem/LanguagePicker";
+import { ProfileHome } from "@/features/profile/ProfileHome";
 import { languageNames, useT } from "@/i18n";
 import type { Dict } from "@/i18n/en";
 import { cn } from "@/lib/utils";
@@ -45,6 +48,7 @@ const tabs: TabDefinition[] = [
 
 export function AppShell() {
   const { t, lang } = useT();
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<TabId>("home");
   const [menuOpen, setMenuOpen] = useState(false);
   const [onboarding, setOnboarding] = useState(false);
@@ -104,14 +108,7 @@ export function AppShell() {
       >
         {!isMap && (
           <header className="flex shrink-0 items-center justify-between px-5 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
-            <div className="flex items-center gap-2.5" aria-label="AILEM">
-              {/* Placeholder emblem: replace this green ring when the final emblem file is supplied. */}
-              <span
-                className="size-8 rounded-full border-[5px] border-forest border-r-transparent"
-                aria-hidden
-              />
-              <span className="text-lg font-extrabold tracking-[-0.03em] text-ink">AILEM</span>
-            </div>
+            <BrandLogo size={36} />
             <IconButton
               icon={CircleUserRound}
               label={t("profile.open")}
@@ -143,7 +140,11 @@ export function AppShell() {
                 ) : tab.id === "home" ? (
                   <>
                     <div hidden={role !== "adult"} inert={role !== "adult"}>
-                      <HomeScreen onGoTo={setActiveTab} />
+                      <HomeScreen
+                        onGoTo={setActiveTab}
+                        onOpenInbox={() => navigate({ to: "/demo/inbox" })}
+                        onOpenMessages={() => navigate({ to: "/demo/messages", search: { role } })}
+                      />
                     </div>
                     <div hidden={role === "adult"} inert={role === "adult"}>
                       <YouthHome
@@ -151,6 +152,8 @@ export function AppShell() {
                         done={homeworkDone}
                         onDone={onHomeworkDone}
                         onAi={() => setActiveTab("ai")}
+                        onOpenInbox={() => navigate({ to: "/demo/inbox" })}
+                        onOpenMessages={() => navigate({ to: "/demo/messages", search: { role } })}
                       />
                     </div>
                   </>
@@ -235,46 +238,28 @@ export function AppShell() {
         </nav>
       </div>
 
-      <BottomSheet open={menuOpen} onClose={() => setMenuOpen(false)} label={t("profile.title")}>
-        <h2 className="text-2xl font-extrabold tracking-tight text-ink">{t("profile.title")}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">{t("sheet.hint")}</p>
-        <div className="mt-6">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-            {t("design.language")}
-          </h3>
-          <div className="flex min-h-[64px] items-center justify-between gap-4 rounded-3xl bg-surface px-4">
-            <span className="min-w-0 truncate text-[15px] font-semibold text-ink">
-              {languageNames[lang]}
-            </span>
-            <LanguagePicker />
-          </div>
-        </div>
-        <div className="mt-6">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-            {t("design.preview")}
-          </h3>
-          <div className="role-preview mb-5">
-            <h4 className="mb-3 text-sm font-bold">{t("youth.previewAs")}</h4>
-            <SegmentedControl
-              value={role}
-              onChange={changeRole}
-              options={previewRoles.map((value) => ({ value, label: t(`ob.role.${value}`) }))}
-            />
-            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-              {t("youth.roleNote")}
-            </p>
-          </div>
-          <Button
-            variant="soft"
-            onClick={() => {
-              setMenuOpen(false);
-              setOnboarding(true);
-            }}
-            className="pressable flex min-h-[56px] w-full items-center rounded-3xl bg-surface px-4 text-left text-[15px] font-semibold text-ink"
-          >
-            {t("ob.open")}
-          </Button>
-        </div>
+      <BottomSheet
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        label={t("profile.title")}
+        initial="full"
+      >
+        <ProfileHome
+          initialRole={role}
+          onBack={() => setMenuOpen(false)}
+          onLogout={() => {
+            setMenuOpen(false);
+            void navigate({ to: "/" });
+          }}
+          onOpenMessage={() => {
+            setMenuOpen(false);
+            void navigate({ to: "/demo/messages", search: { role } });
+          }}
+          onShowOnMap={() => {
+            setMenuOpen(false);
+            setActiveTab("map");
+          }}
+        />
       </BottomSheet>
 
       {onboarding && (

@@ -698,28 +698,110 @@ service cloud.firestore {
       return n < 10 ? ('0' + string(n)) : string(n);
     }
 
+    function dec31Weekday(y) {
+      return (y + int(y / 4) - int(y / 100) + int(y / 400)) % 7;
+    }
+
+    function isoWeeksInYear(y) {
+      return (dec31Weekday(y) == 4 || dec31Weekday(y - 1) == 3) ? 53 : 52;
+    }
+
     function currentYearMonth(ts) {
       return string(ts.year()) + '-' + pad2(ts.month());
     }
 
-    function maxCurrentYearWeek(ts) {
-      let w = int((ts.dayOfYear() + 6) / 7) + 1;
-      return string(ts.year()) + '-W' + pad2(w > 53 ? 53 : w);
+    function currentIsoYearWeek(ts) {
+      let y = ts.year();
+      let rawW = int((ts.dayOfYear() - ts.dayOfWeek() + 10) / 7);
+      let maxW = isoWeeksInYear(y);
+      return rawW < 1
+        ? (string(y - 1) + '-W' + pad2(isoWeeksInYear(y - 1)))
+        : (
+          rawW > maxW
+            ? (string(y + 1) + '-W01')
+            : (string(y) + '-W' + pad2(rawW))
+        );
+    }
+
+    function currentPeriodForFrequency(frequency, ts) {
+      return frequency == 'monthly' ? currentYearMonth(ts) : currentIsoYearWeek(ts);
+    }
+
+    function isValidMonthPeriod(p) {
+      return p is string
+        && p.size() == 7
+        && p.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && int(p[0:4]) >= 1970;
+    }
+
+    function isValidIsoWeekPeriod(p) {
+      return p is string
+        && p.size() == 8
+        && p.matches('^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$')
+        && int(p[0:4]) >= 1970
+        && int(p[6:8]) >= 1
+        && int(p[6:8]) <= isoWeeksInYear(int(p[0:4]));
+    }
+
+    function isValidPeriodForFrequency(frequency, p) {
+      return (frequency == 'monthly' && isValidMonthPeriod(p))
+        || (frequency == 'weekly' && isValidIsoWeekPeriod(p));
+    }
+
+    function monthPeriodIndex(p) {
+      return int(p[0:4]) * 12 + (int(p[5:7]) - 1);
+    }
+
+    function isoWeekPeriodIndex(p) {
+      let y = int(p[0:4]);
+      let w = int(p[6:8]);
+      let daysBefore = 365 * (y - 1) + int((y - 1) / 4) - int((y - 1) / 100) + int((y - 1) / 400);
+      let jan4Dow0 = (dec31Weekday(y - 1) + 4) % 7;
+      let jan4IsoDow = jan4Dow0 == 0 ? 7 : jan4Dow0;
+      return int((daysBefore + 4 - jan4IsoDow) / 7) + (w - 1);
+    }
+
+    function periodDistance(frequency, fromPeriod, toPeriod) {
+      return frequency == 'monthly'
+        ? (monthPeriodIndex(toPeriod) - monthPeriodIndex(fromPeriod))
+        : (isoWeekPeriodIndex(toPeriod) - isoWeekPeriodIndex(fromPeriod));
     }
 
     function isValidMoneyPeriodForNow(frequency, period, ts) {
-      return (
-        frequency == 'monthly'
-        && period.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
-        && period <= currentYearMonth(ts)
-      ) || (
-        frequency == 'weekly'
-        && period.matches('^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$')
+      return isValidPeriodForFrequency(frequency, period)
+        && period <= currentPeriodForFrequency(frequency, ts);
+    }
+
+    function migratedStartPeriod(ruleData) {
+      return ruleData.lastSettledPeriod != null
+        && isValidPeriodForFrequency(ruleData.frequency, ruleData.lastSettledPeriod)
+        ? ruleData.lastSettledPeriod
+        : currentPeriodForFrequency(ruleData.frequency, ruleData.createdAt);
+    }
+
+    function effectiveStartPeriod(ruleData) {
+      return ('startPeriod' in ruleData)
+        && isValidPeriodForFrequency(ruleData.frequency, ruleData.startPeriod)
+        ? ruleData.startPeriod
+        : migratedStartPeriod(ruleData);
+    }
+
+    function isAllowedAllowanceSettlementPeriod(ruleData, period, ts) {
+      let freq = ruleData.frequency;
+      let startP = effectiveStartPeriod(ruleData);
+      let lastP = ruleData.lastSettledPeriod;
+      return isValidMoneyPeriodForNow(freq, period, ts)
+        && period >= startP
         && (
-          period <= maxCurrentYearWeek(ts)
-          || (ts.month() == 12 && ts.day() >= 29 && period == (string(ts.year() + 1) + '-W01'))
-        )
-      );
+          lastP == null
+            ? (periodDistance(freq, startP, period) >= 0 && periodDistance(freq, startP, period) < 8)
+            : (
+              isValidPeriodForFrequency(freq, lastP)
+              && period > lastP
+              && periodDistance(freq, lastP, period) >= 1
+              && periodDistance(freq, lastP, period) <= 8
+            )
+        );
     }
 
     function calcAllowanceBucketMinor(total, split, bucket) {
@@ -766,8 +848,8 @@ service cloud.firestore {
     }
 
     function isValidAllowanceRule(data) {
-      return data.keys().hasAll(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'startPeriod', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'startPeriod', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
         && isValidId(data.childMemberId)
         && data.amountMinor is int
         && data.amountMinor > 0
@@ -786,7 +868,14 @@ service cloud.firestore {
         && data.active is bool
         && (data.pausedUntil == null || data.pausedUntil is timestamp)
         && isValidId(data.createdBy)
-        && (data.lastSettledPeriod == null || (data.lastSettledPeriod is string && data.lastSettledPeriod.size() >= 6 && data.lastSettledPeriod.size() <= 10))
+        && isValidPeriodForFrequency(data.frequency, data.startPeriod)
+        && (
+          data.lastSettledPeriod == null
+          || (
+            isValidPeriodForFrequency(data.frequency, data.lastSettledPeriod)
+            && data.lastSettledPeriod >= data.startPeriod
+          )
+        )
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -907,6 +996,21 @@ service cloud.firestore {
       );
     }
 
+    function isValidAllowanceLedgerForRule(ruleBefore, ruleAfter, period, data) {
+      return ruleBefore.active == true
+        && (ruleBefore.pausedUntil == null || ruleBefore.pausedUntil <= request.time)
+        && ruleBefore.childMemberId == data.accountMemberId
+        && ruleAfter.lastSettledPeriod == period
+        && ruleAfter.updatedAt == request.time
+        && isAllowedAllowanceSettlementPeriod(ruleBefore, period, request.time)
+        && data.amountMinor > 0
+        && data.amountMinor == calcAllowanceBucketMinor(
+          ruleBefore.amountMinor,
+          ruleBefore.split,
+          data.bucket
+        );
+    }
+
     function isValidDeterministicAllowanceLedger(familyId, entryId, data) {
       let parts = entryId.split('_');
       return parts.size() == 3
@@ -917,28 +1021,11 @@ service cloud.firestore {
         && data.reversalOf == null
         && exists(allowanceRulePath(familyId, parts[0]))
         && existsAfter(allowanceRulePath(familyId, parts[0]))
-        && get(allowanceRulePath(familyId, parts[0])).data.active == true
-        && (
-          get(allowanceRulePath(familyId, parts[0])).data.pausedUntil == null
-          || get(allowanceRulePath(familyId, parts[0])).data.pausedUntil <= request.time
-        )
-        && get(allowanceRulePath(familyId, parts[0])).data.childMemberId == data.accountMemberId
-        && getAfter(allowanceRulePath(familyId, parts[0])).data.lastSettledPeriod == parts[1]
-        && getAfter(allowanceRulePath(familyId, parts[0])).data.updatedAt == request.time
-        && (
-          get(allowanceRulePath(familyId, parts[0])).data.lastSettledPeriod == null
-          || parts[1] > get(allowanceRulePath(familyId, parts[0])).data.lastSettledPeriod
-        )
-        && isValidMoneyPeriodForNow(
-          get(allowanceRulePath(familyId, parts[0])).data.frequency,
+        && isValidAllowanceLedgerForRule(
+          get(allowanceRulePath(familyId, parts[0])).data,
+          getAfter(allowanceRulePath(familyId, parts[0])).data,
           parts[1],
-          request.time
-        )
-        && data.amountMinor > 0
-        && data.amountMinor == calcAllowanceBucketMinor(
-          get(allowanceRulePath(familyId, parts[0])).data.amountMinor,
-          get(allowanceRulePath(familyId, parts[0])).data.split,
-          data.bucket
+          data
         );
     }
 
@@ -2119,7 +2206,11 @@ service cloud.firestore {
           && request.resource.data.createdBy == myMemberId(familyId)
           && request.resource.data.lastSettledPeriod == null
           && request.resource.data.createdAt == request.time
-          && request.resource.data.updatedAt == request.time;
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.startPeriod == currentPeriodForFrequency(
+            request.resource.data.frequency,
+            request.time
+          );
 
         allow update: if isFamilyMember(familyId)
           && isValidId(ruleId)
@@ -2129,20 +2220,40 @@ service cloud.firestore {
           && (
             (
               isFamilyAdult(familyId)
-              && unchangedFields(['lastSettledPeriod'])
+              && (
+                (
+                  request.resource.data.frequency == resource.data.frequency
+                  && unchangedFields(['lastSettledPeriod'])
+                  && request.resource.data.startPeriod == effectiveStartPeriod(resource.data)
+                )
+                || (
+                  request.resource.data.frequency != resource.data.frequency
+                  && request.resource.data.startPeriod == currentPeriodForFrequency(
+                    request.resource.data.frequency,
+                    request.time
+                  )
+                  && request.resource.data.lastSettledPeriod == null
+                )
+              )
             )
             || (
               (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId))
               && resource.data.active == true
               && (resource.data.pausedUntil == null || resource.data.pausedUntil <= request.time)
-              && onlyChangedFields(['lastSettledPeriod', 'updatedAt'])
-              && request.resource.data.lastSettledPeriod != null
               && (
-                resource.data.lastSettledPeriod == null
-                || request.resource.data.lastSettledPeriod > resource.data.lastSettledPeriod
+                (
+                  ('startPeriod' in resource.data)
+                  && onlyChangedFields(['lastSettledPeriod', 'updatedAt'])
+                )
+                || (
+                  !('startPeriod' in resource.data)
+                  && onlyChangedFields(['startPeriod', 'lastSettledPeriod', 'updatedAt'])
+                  && request.resource.data.startPeriod == migratedStartPeriod(resource.data)
+                )
               )
-              && isValidMoneyPeriodForNow(
-                resource.data.frequency,
+              && request.resource.data.lastSettledPeriod != null
+              && isAllowedAllowanceSettlementPeriod(
+                resource.data,
                 request.resource.data.lastSettledPeriod,
                 request.time
               )

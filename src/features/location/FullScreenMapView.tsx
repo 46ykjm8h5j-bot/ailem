@@ -4,40 +4,68 @@ import type { GeoJSONSource, Map as MlMap, Marker } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   AlertTriangle,
+  ArrowLeft,
+  Bell,
   History,
   Layers,
   LocateFixed,
   MapPinOff,
   Maximize2,
   RefreshCw,
+  Route,
   Settings,
+  ShieldCheck,
   Users,
   WifiOff,
 } from "lucide-react";
 import { BottomSheet, type Snap } from "@/components/ailem/BottomSheet";
 import { Button, Skeleton } from "@/components/ailem/primitives";
+import { SosHoldButton } from "@/features/safety/SafetyMapControls";
+import type { SafetyAlert, SosEvent } from "@/features/safety/types";
 import { useT } from "@/i18n";
 import type { Dict } from "@/i18n/en";
 import type { PingRow, PingType, PlaceKind, SavedPlaceRow } from "@/integrations/firebase/types";
-import type { SosEvent } from "@/features/safety/types";
 import { cn } from "@/lib/utils";
+import { stickerDataUri } from "@/features/stickers/ailemStickers";
 import { classifyMapError, type MapFailure } from "./mapErrors";
-import type { HistoryResult } from "./history";
-import { allowedPingPresetsForTarget, canSendPingPreset, latestOutgoingPingTo } from "./pings";
-import type { SendPingResult } from "./pings.functions";
-import { IncomingPingBanner, PingPresetSheet, PingSentToast, SnowballBurstOverlay } from "./PingUI";
+import type { HistoryResult, TripSummary } from "./history";
 import {
+  allowedPingPresetsForTarget,
+  canSendPingPreset,
+  getPingPreset,
+  latestOutgoingPingTo,
+  orderQuickPingPresets,
+  PING_COOLDOWN_MS,
+  type PingIntensity,
+} from "./pings";
+import type { SendPingResult } from "./pings.functions";
+import {
+  IncomingPingBanner,
+  PingBurst,
+  PingPresetSheet,
+  PingSentToast,
+  QuickPingRow,
+} from "./PingUI";
+import {
+  buildTodayTrailGeoJson,
   clusterMembers,
+  computeClientHeading,
   createCirclePolygon,
   findContainingPlace,
   formatFreshnessLabel,
+  getMemberCornerEmoji,
+  getMemberCornerStatusKey,
   initialsFromName,
   interpolateLngLat,
   isSustainedMoving,
   memberVisualState,
+  recordMemberFix,
   resolveStadiaStyleUrl,
+  reverseGeocodeCacheKey,
+  type FixSample,
   type MapLayerStyle,
   type MapMemberView,
+  type MemberPlaceEventSummary,
 } from "./mapHelpers";
 import { MapSheetContent, type FullTab } from "./MapSheetContent";
 
@@ -46,6 +74,10 @@ const loadMapLibre = createClientOnlyFn(() => import("./maplibre.client"));
 const PLACES_SOURCE_ID = "ailem-saved-places";
 const PLACES_FILL_LAYER_ID = "ailem-saved-places-fill";
 const PLACES_LINE_LAYER_ID = "ailem-saved-places-line";
+
+const TRAIL_SOURCE_ID = "ailem-today-trail";
+const TRAIL_CASING_LAYER_ID = "ailem-today-trail-casing";
+const TRAIL_LINE_LAYER_ID = "ailem-today-trail-line";
 
 const SHEET_SNAPS: Record<Snap, number> = { peek: 0.36, half: 0.56, full: 0.92 };
 
@@ -87,11 +119,15 @@ export type FullScreenMapViewProps = {
   offlineOverride?: boolean;
   forcedMapError?: MapFailure | null;
   sampleTrips?: HistoryResult;
+  trips?: readonly TripSummary[] | undefined;
+  todayAlerts?: readonly SafetyAlert[] | undefined;
   resolveAddress?: (lat: number, lng: number) => Promise<string | null>;
   onOpenSettings: () => void;
   onOpenPlacesSheet: () => void;
   onOpenHistorySheet: (memberId: string) => void;
   onStartSharing: () => void;
+  onPauseSharing?: ((preset: "1h" | "until_morning") => Promise<void> | void) | undefined;
+  onTrailToggle?: ((enabled: boolean, memberId: string) => void) | undefined;
   onRetryPermission?: () => void;
   onRetryData?: () => void;
   familyId?: string | undefined;
@@ -119,26 +155,40 @@ function prefersReducedMotion(): boolean {
 
 function detectDarkTheme(): boolean {
   if (typeof document === "undefined") return false;
-  if (document.documentElement.classList.contains("dark")) return true;
-  return false;
+  return document.documentElement.classList.contains("dark");
 }
 
-function buildPlaceGeoJson(places: SavedPlaceRow[]) {
+function sameLocalDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+function buildPlaceGeoJson(places: SavedPlaceRow[], focusedPlaceId: string | null) {
   return {
     type: "FeatureCollection" as const,
     features: places.map((p) => {
       const poly = createCirclePolygon(p.lat, p.lng, p.radius_m);
       return {
         ...poly,
-        properties: { id: p.id, name: p.name, kind: p.kind },
+        properties: {
+          id: p.id,
+          name: p.name,
+          kind: p.kind,
+          focused: p.id === focusedPlaceId ? 1 : 0,
+        },
       };
     }),
   };
 }
 
-function syncPlaceLayers(map: MlMap, places: SavedPlaceRow[]) {
+function syncPlaceLayers(map: MlMap, places: SavedPlaceRow[], focusedPlaceId: string | null) {
   if (!map.isStyleLoaded()) return;
-  const fc = buildPlaceGeoJson(places);
+  const fc = buildPlaceGeoJson(places, focusedPlaceId);
   const existing = map.getSource(PLACES_SOURCE_ID) as GeoJSONSource | undefined;
   if (existing) {
     existing.setData(fc);
@@ -154,7 +204,7 @@ function syncPlaceLayers(map: MlMap, places: SavedPlaceRow[]) {
     source: PLACES_SOURCE_ID,
     paint: {
       "fill-color": "#2e6b3a",
-      "fill-opacity": 0.14,
+      "fill-opacity": ["case", ["==", ["get", "focused"], 1], 0.28, 0.14],
     },
   });
   map.addLayer({
@@ -163,24 +213,85 @@ function syncPlaceLayers(map: MlMap, places: SavedPlaceRow[]) {
     source: PLACES_SOURCE_ID,
     paint: {
       "line-color": "#2e6b3a",
-      "line-opacity": 0.45,
-      "line-width": 1.5,
+      "line-opacity": ["case", ["==", ["get", "focused"], 1], 0.8, 0.45],
+      "line-width": ["case", ["==", ["get", "focused"], 1], 2.5, 1.5],
+    },
+  });
+}
+
+function emptyTrailGeoJson() {
+  return {
+    type: "FeatureCollection" as const,
+    features: [],
+  };
+}
+
+function syncTrailLayers(
+  map: MlMap,
+  enabled: boolean,
+  fc: ReturnType<typeof buildTodayTrailGeoJson> | ReturnType<typeof emptyTrailGeoJson>,
+) {
+  if (!map.isStyleLoaded()) return;
+  const existing = map.getSource(TRAIL_SOURCE_ID) as GeoJSONSource | undefined;
+  if (!enabled) {
+    if (existing) existing.setData(emptyTrailGeoJson());
+    return;
+  }
+  if (existing) {
+    existing.setData(fc);
+    return;
+  }
+  map.addSource(TRAIL_SOURCE_ID, {
+    type: "geojson",
+    data: fc,
+  });
+  map.addLayer({
+    id: TRAIL_CASING_LAYER_ID,
+    type: "line",
+    source: TRAIL_SOURCE_ID,
+    layout: {
+      "line-cap": "round",
+      "line-join": "round",
+    },
+    paint: {
+      "line-color": "rgba(22, 52, 34, 0.34)",
+      "line-width": 7,
+    },
+  });
+  map.addLayer({
+    id: TRAIL_LINE_LAYER_ID,
+    type: "line",
+    source: TRAIL_SOURCE_ID,
+    layout: {
+      "line-cap": "round",
+      "line-join": "round",
+    },
+    paint: {
+      "line-color": "#ffffff",
+      "line-width": 3.5,
     },
   });
 }
 
 function createMemberMarkerButton(
   member: MapMemberView,
-  isMe: boolean,
-  selected: boolean,
-  serverNowMs: number,
+  opts: {
+    isMe: boolean;
+    selected: boolean;
+    dimmed: boolean;
+    isFresh: boolean;
+    headingDeg: number | null;
+    cornerKey: string | null;
+    cornerEmoji?: string | null;
+    serverNowMs: number;
+  },
   t: (k: keyof Dict) => string,
   onClick: () => void,
 ): HTMLButtonElement {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.dataset["testid"] = `map-marker-${member.id}`;
-  updateMemberMarkerButton(btn, member, isMe, selected, serverNowMs, t);
+  updateMemberMarkerButton(btn, member, opts, t);
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
     onClick();
@@ -191,11 +302,20 @@ function createMemberMarkerButton(
 function updateMemberMarkerButton(
   btn: HTMLButtonElement,
   member: MapMemberView,
-  isMe: boolean,
-  selected: boolean,
-  serverNowMs: number,
+  opts: {
+    isMe: boolean;
+    selected: boolean;
+    dimmed: boolean;
+    isFresh: boolean;
+    headingDeg: number | null;
+    cornerKey: string | null;
+    cornerEmoji?: string | null;
+    serverNowMs: number;
+  },
   t: (k: keyof Dict) => string,
 ) {
+  const { isMe, selected, dimmed, isFresh, headingDeg, serverNowMs } = opts;
+  const cornerKey = opts.cornerKey ?? opts.cornerEmoji ?? null;
   const state = memberVisualState(member, serverNowMs);
   const moving = state === "live" && isSustainedMoving(member.speedMps);
   const freshness = formatFreshnessLabel(member, serverNowMs, t);
@@ -205,6 +325,8 @@ function updateMemberMarkerButton(
     `map-marker-${state}`,
     isMe && "map-marker-me",
     selected && "map-marker-selected",
+    dimmed && "map-marker-dimmed",
+    isFresh && state === "live" && "map-marker-fresh",
   );
   btn.setAttribute("aria-pressed", String(selected));
   btn.setAttribute("aria-label", `${member.name}${isMe ? ` (${t("map.you")})` : ""}, ${freshness}`);
@@ -214,6 +336,20 @@ function updateMemberMarkerButton(
 
   const shell = document.createElement("span");
   shell.className = "map-marker-shell";
+
+  const glow = document.createElement("span");
+  glow.className = "map-marker-glow";
+  glow.setAttribute("aria-hidden", "true");
+  shell.appendChild(glow);
+
+  if (headingDeg !== null && Number.isFinite(headingDeg) && state === "live") {
+    const beam = document.createElement("span");
+    beam.className = "map-marker-beam";
+    beam.setAttribute("aria-hidden", "true");
+    beam.dataset["testid"] = `map-marker-beam-${member.id}`;
+    beam.style.transform = `translate(-50%, -50%) rotate(${Math.round(headingDeg)}deg)`;
+    shell.appendChild(beam);
+  }
 
   const avatar = document.createElement("span");
   avatar.className = "map-marker-avatar";
@@ -229,12 +365,40 @@ function updateMemberMarkerButton(
   }
   shell.appendChild(avatar);
 
+  if (cornerKey) {
+    const corner = document.createElement("span");
+    corner.className = "map-marker-corner-emoji";
+    corner.setAttribute("aria-hidden", "true");
+    const uri = stickerDataUri(cornerKey);
+    if (uri) {
+      const img = document.createElement("img");
+      img.src = uri;
+      img.alt = "";
+      img.className = "map-marker-sticker-corner";
+      img.draggable = false;
+      corner.appendChild(img);
+    } else {
+      corner.textContent = cornerKey;
+    }
+    shell.appendChild(corner);
+  }
+
   if (moving) {
     const moveBadge = document.createElement("span");
     moveBadge.className = "map-marker-moving";
     moveBadge.setAttribute("aria-hidden", "true");
-    moveBadge.innerHTML =
-      '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>';
+    const moveKey = (member.speedMps ?? 0) >= 5.0 ? "status_moving_fast" : "status_walking";
+    const uri = stickerDataUri(moveKey);
+    if (uri) {
+      const img = document.createElement("img");
+      img.src = uri;
+      img.alt = "";
+      img.className = "map-marker-sticker-moving";
+      img.draggable = false;
+      moveBadge.appendChild(img);
+    } else {
+      moveBadge.textContent = (member.speedMps ?? 0) >= 5.0 ? "🚗" : "🚶";
+    }
     shell.appendChild(moveBadge);
   }
 
@@ -254,10 +418,20 @@ function updateMemberMarkerButton(
 
   btn.appendChild(shell);
 
+  const pointer = document.createElement("span");
+  pointer.className = "map-marker-pointer";
+  pointer.setAttribute("aria-hidden", "true");
+  btn.appendChild(pointer);
+
   if (state === "stale" || state === "old" || state === "paused") {
     const tag = document.createElement("span");
     tag.className = "map-marker-tag";
     tag.textContent = freshness;
+    btn.appendChild(tag);
+  } else if (isMe) {
+    const tag = document.createElement("span");
+    tag.className = "map-marker-tag map-marker-you-tag";
+    tag.textContent = t("map.you");
     btn.appendChild(tag);
   }
 }
@@ -316,11 +490,15 @@ export function FullScreenMapView({
   offlineOverride,
   forcedMapError,
   sampleTrips,
+  trips,
+  todayAlerts,
   resolveAddress,
   onOpenSettings,
   onOpenPlacesSheet,
   onOpenHistorySheet,
   onStartSharing,
+  onPauseSharing,
+  onTrailToggle,
   onRetryPermission,
   onRetryData,
   familyId = "family",
@@ -351,11 +529,26 @@ export function FullScreenMapView({
   const lastReconcileRef = useRef(0);
   const addressCacheRef = useRef<Map<string, string>>(new Map());
 
+  // Fix history + fresh update pulse + direction beam refs (client-only)
+  const memberFixHistoryRef = useRef<Map<string, FixSample[]>>(new Map());
+  const lastMemberFixKeyRef = useRef<Map<string, string>>(new Map());
+  const freshUntilRef = useRef<Map<string, number>>(new Map());
+  const freshCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const memberClickHandlersRef = useRef<Map<string, () => void>>(new Map());
+  const clusterClickHandlersRef = useRef<Map<string, () => void>>(new Map());
+  const placeClickHandlersRef = useRef<Map<string, () => void>>(new Map());
+
+  // Focus Mode camera preservation & gesture cancellation
+  const savedCameraRef = useRef<{ center: [number, number] | null; zoom: number } | null>(null);
+  const autoFlyCancelledRef = useRef(false);
+  const prevSnowballNonceRef = useRef(snowballNonce);
+
   const [ready, setReady] = useState(false);
   const [zoom, setZoom] = useState(11);
   const [mapRetryKey, setMapRetryKey] = useState(0);
   const [runtimeMapError, setRuntimeMapError] = useState<MapFailure | null>(null);
   const [layerStyle, setLayerStyle] = useState<MapLayerStyle>("light");
+  const [trailOn, setTrailOn] = useState(false);
   const [isDark, setIsDark] = useState(detectDarkTheme);
   const [isOffline, setIsOffline] = useState(() =>
     typeof navigator !== "undefined" ? !navigator.onLine : false,
@@ -363,21 +556,108 @@ export function FullScreenMapView({
   const [snap, setSnap] = useState<Snap>("peek");
   const [fullTab, setFullTab] = useState<FullTab>("people");
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
+  const [focusedMemberId, setFocusedMemberId] = useState<string | null>(null);
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [resolvedAddress, setResolvedAddress] = useState<string | null>(null);
   const [addressLoading, setAddressLoading] = useState(false);
   const [pingTargetId, setPingTargetId] = useState<string | null>(null);
   const [pingSending, setPingSending] = useState(false);
   const [pingError, setPingError] = useState<string | null>(null);
+  const [quickPingError, setQuickPingError] = useState<string | null>(null);
+  const [cooldownUntilByMember, setCooldownUntilByMember] = useState<Record<string, number>>({});
+  const [nowTickMs, setNowTickMs] = useState(() => Date.now());
   const [replyBusy, setReplyBusy] = useState(false);
+  const [burstState, setBurstState] = useState<{
+    type: PingType | string | null;
+    intensity: PingIntensity;
+    nonce: number;
+  }>({ type: null, intensity: "big", nonce: 0 });
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
+  const [freshTick, setFreshTick] = useState(0);
 
   const effectiveOffline = offlineOverride ?? isOffline;
   const mapError = forcedMapError ?? runtimeMapError;
 
+  // Derive real today arrived/left events per member if todayAlerts passed and member doesn't already include them
+  const enrichedMembers = useMemo<MapMemberView[]>(() => {
+    if (!todayAlerts || todayAlerts.length === 0) return members;
+    const placeMap = new Map(places.map((p) => [p.id, p.name]));
+    const byMember = new Map<string, MemberPlaceEventSummary[]>();
+    for (const alert of todayAlerts) {
+      if (alert.kind !== "arrived" && alert.kind !== "left") continue;
+      if (!alert.createdAt || !alert.placeId) continue;
+      const ms = Date.parse(alert.createdAt);
+      if (!Number.isFinite(ms) || !sameLocalDay(ms, serverNowMs)) continue;
+      const placeName = placeMap.get(alert.placeId);
+      if (!placeName) continue;
+      const list = byMember.get(alert.subjectMemberId) ?? [];
+      list.push({
+        id: alert.id,
+        placeName,
+        kind: alert.kind,
+        occurredAt: alert.createdAt,
+      });
+      byMember.set(alert.subjectMemberId, list);
+    }
+    if (byMember.size === 0) return members;
+    return members.map((m) =>
+      m.placeEventsToday || !byMember.has(m.id)
+        ? m
+        : { ...m, placeEventsToday: byMember.get(m.id)! },
+    );
+  }, [members, todayAlerts, places, serverNowMs]);
+
+  // Record accepted coordinates & detect genuine position updates for fresh pulse & client heading
+  const headingsByMember = useMemo(() => {
+    const map = new Map<string, number | null>();
+    const now = Date.now();
+    let newestFreshDeadline = 0;
+
+    for (const m of enrichedMembers) {
+      const state = memberVisualState(m, serverNowMs);
+      if (state === "live" && m.lat !== null && m.lng !== null && m.updatedAt) {
+        const at = Date.parse(m.updatedAt);
+        const fixKey = `${m.lat.toFixed(5)},${m.lng.toFixed(5)},${m.updatedAt}`;
+        const prevKey = lastMemberFixKeyRef.current.get(m.id);
+        if (prevKey && prevKey !== fixKey) {
+          freshUntilRef.current.set(m.id, now + 1300);
+          newestFreshDeadline = Math.max(newestFreshDeadline, now + 1300);
+        }
+        lastMemberFixKeyRef.current.set(m.id, fixKey);
+
+        if (Number.isFinite(at)) {
+          const prevHist = memberFixHistoryRef.current.get(m.id) ?? [];
+          const nextHist = recordMemberFix(prevHist, { lat: m.lat, lng: m.lng, at });
+          memberFixHistoryRef.current.set(m.id, nextHist);
+        }
+      }
+      const clientHeading = computeClientHeading(
+        memberFixHistoryRef.current.get(m.id) ?? [],
+        serverNowMs,
+      );
+      map.set(m.id, clientHeading ?? (typeof m.headingDeg === "number" ? m.headingDeg : null));
+    }
+
+    if (newestFreshDeadline > 0 && !prefersReducedMotion()) {
+      if (freshCleanupTimerRef.current) clearTimeout(freshCleanupTimerRef.current);
+      freshCleanupTimerRef.current = setTimeout(() => {
+        setFreshTick((k) => k + 1);
+      }, 1350);
+    }
+    return map;
+  }, [enrichedMembers, serverNowMs]);
+
+  useEffect(
+    () => () => {
+      if (freshCleanupTimerRef.current) clearTimeout(freshCleanupTimerRef.current);
+    },
+    [],
+  );
+
   const resolvedMeRole = useMemo(() => {
     if (meRole) return meRole;
-    return members.find((m) => m.id === meId)?.role ?? (isAdult ? "adult" : "child");
-  }, [meRole, members, meId, isAdult]);
+    return enrichedMembers.find((m) => m.id === meId)?.role ?? (isAdult ? "adult" : "child");
+  }, [meRole, enrichedMembers, meId, isAdult]);
 
   const meActor = useMemo(
     () => ({ id: meId, familyId, role: resolvedMeRole, status: "active" }),
@@ -408,8 +688,8 @@ export function FullScreenMapView({
   );
 
   const pingTarget = useMemo(
-    () => (pingTargetId ? (members.find((m) => m.id === pingTargetId) ?? null) : null),
-    [pingTargetId, members],
+    () => (pingTargetId ? (enrichedMembers.find((m) => m.id === pingTargetId) ?? null) : null),
+    [pingTargetId, enrichedMembers],
   );
 
   const pingTargetPresets = useMemo(
@@ -417,12 +697,115 @@ export function FullScreenMapView({
     [allowedPresetsFor, pingTarget],
   );
 
+  const selectedMember = useMemo(
+    () =>
+      selectedMemberId ? (enrichedMembers.find((m) => m.id === selectedMemberId) ?? null) : null,
+    [selectedMemberId, enrichedMembers],
+  );
+
+  // Cooldown timer tick whenever any recipient still has active cooldown
+  const hasActiveCooldown = useMemo(
+    () => Object.values(cooldownUntilByMember).some((until) => until > nowTickMs),
+    [cooldownUntilByMember, nowTickMs],
+  );
+
+  useEffect(() => {
+    if (!hasActiveCooldown) return;
+    const id = setInterval(() => setNowTickMs(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [hasActiveCooldown]);
+
+  const cooldownFor = useCallback(
+    (memberId: string | null | undefined) => {
+      if (!memberId) return 0;
+      const until = cooldownUntilByMember[memberId] ?? 0;
+      return Math.max(0, until - nowTickMs);
+    },
+    [cooldownUntilByMember, nowTickMs],
+  );
+
+  const quickPingPresets = useMemo(() => {
+    if (!selectedMember || selectedMember.id === meId || selectedPlaceId) return [];
+    const allowed = allowedPresetsFor(selectedMember);
+    if (allowed.length === 0) return [];
+    const state = memberVisualState(selectedMember, serverNowMs);
+    const movingFast = state === "live" && isSustainedMoving(selectedMember.speedMps);
+    const staleOrOld = state === "stale" || state === "old";
+    const justArrived = Boolean(
+      selectedMember.hereSince &&
+      Number.isFinite(Date.parse(selectedMember.hereSince)) &&
+      serverNowMs - Date.parse(selectedMember.hereSince) < 10 * 60_000,
+    );
+    return orderQuickPingPresets(allowed, { movingFast, staleOrOld, justArrived });
+  }, [selectedMember, meId, selectedPlaceId, allowedPresetsFor, serverNowMs]);
+
+  // Sync external snowballNonce prop into reusable PingBurst
+  useEffect(() => {
+    if (snowballNonce > 0 && snowballNonce !== prevSnowballNonceRef.current) {
+      prevSnowballNonceRef.current = snowballNonce;
+      setBurstState((prev) => ({
+        type: "snowball",
+        intensity: "big",
+        nonce: prev.nonce + 1,
+      }));
+    } else {
+      prevSnowballNonceRef.current = snowballNonce;
+    }
+  }, [snowballNonce]);
+
+  const sendPingToMember = useCallback(
+    async (recipientId: string, type: PingType, source: "quick" | "sheet") => {
+      if (!onSendPing || pingSending) return;
+      setPingSending(true);
+      if (source === "sheet") setPingError(null);
+      else setQuickPingError(null);
+      try {
+        const res = await onSendPing(recipientId, type);
+        if (res.ok) {
+          const preset = getPingPreset(type);
+          const now = Date.now();
+          setNowTickMs(now);
+          setCooldownUntilByMember((prev) => ({ ...prev, [recipientId]: now + PING_COOLDOWN_MS }));
+          setBurstState((prev) => ({
+            type,
+            intensity: preset.intensity,
+            nonce: prev.nonce + 1,
+          }));
+          if (source === "sheet") setPingTargetId(null);
+        } else {
+          const msg =
+            res.error === "rate_limited"
+              ? t("ping.tooMany")
+              : res.error === "forbidden"
+                ? t("ping.notAllowed")
+                : t("ping.sendError");
+          if (source === "sheet") setPingError(msg);
+          else setQuickPingError(msg);
+        }
+      } catch {
+        if (source === "sheet") setPingError(t("ping.sendError"));
+        else setQuickPingError(t("ping.sendError"));
+      } finally {
+        setPingSending(false);
+      }
+    },
+    [onSendPing, pingSending, t],
+  );
+
+  const handleSendPreset = useCallback(
+    async (type: PingType) => {
+      if (!pingTargetId) return;
+      await sendPingToMember(pingTargetId, type, "sheet");
+    },
+    [pingTargetId, sendPingToMember],
+  );
+
   const incomingSender = useMemo(
     () =>
       incomingBannerPing
-        ? (members.find((m) => m.id === incomingBannerPing.fromMemberId) ?? null)
+        ? (enrichedMembers.find((m) => m.id === incomingBannerPing.fromMemberId) ?? null)
         : null,
-    [incomingBannerPing, members],
+    [incomingBannerPing, enrichedMembers],
   );
 
   const canReplyHeartToIncoming = useMemo(() => {
@@ -438,31 +821,6 @@ export function FullScreenMapView({
     );
   }, [incomingBannerPing, incomingSender, onSendPing, familyId, meActor, guardianIds]);
 
-  const handleSendPreset = useCallback(
-    async (type: PingType) => {
-      if (!pingTargetId || !onSendPing || pingSending) return;
-      setPingSending(true);
-      setPingError(null);
-      try {
-        const res = await onSendPing(pingTargetId, type);
-        if (res.ok) {
-          setPingTargetId(null);
-        } else if (res.error === "rate_limited") {
-          setPingError(t("ping.tooMany"));
-        } else if (res.error === "forbidden") {
-          setPingError(t("ping.notAllowed"));
-        } else {
-          setPingError(t("ping.sendError"));
-        }
-      } catch {
-        setPingError(t("ping.sendError"));
-      } finally {
-        setPingSending(false);
-      }
-    },
-    [pingTargetId, onSendPing, pingSending, t],
-  );
-
   const handleReplyHeart = useCallback(async () => {
     if (!incomingBannerPing || !onSendPing || replyBusy) return;
     setReplyBusy(true);
@@ -475,8 +833,8 @@ export function FullScreenMapView({
   }, [incomingBannerPing, onSendPing, onDismissPing, replyBusy]);
 
   const positionedMembers = useMemo(
-    () => members.filter((m) => m.lat !== null && m.lng !== null),
-    [members],
+    () => enrichedMembers.filter((m) => m.lat !== null && m.lng !== null),
+    [enrichedMembers],
   );
   const nobodySharing = !loading && !dataError && positionedMembers.length === 0;
 
@@ -505,6 +863,44 @@ export function FullScreenMapView({
     return () => observer.disconnect();
   }, []);
 
+  // Focused member's containing saved place (to highlight zone fill/line cleanly)
+  const focusedContainingPlaceId = useMemo(() => {
+    if (selectedPlaceId) return selectedPlaceId;
+    const focusTargetMember = focusedMemberId
+      ? enrichedMembers.find((m) => m.id === focusedMemberId)
+      : null;
+    if (!focusTargetMember) return null;
+    return findContainingPlace(focusTargetMember.lat, focusTargetMember.lng, places)?.id ?? null;
+  }, [selectedPlaceId, focusedMemberId, enrichedMembers, places]);
+
+  const focusedContainingPlaceIdRef = useRef<string | null>(focusedContainingPlaceId);
+  focusedContainingPlaceIdRef.current = focusedContainingPlaceId;
+
+  const placesRef = useRef(places);
+  placesRef.current = places;
+
+  // Compute today's GeoJSON trail (with gaps kept as gaps)
+  const activeTrips = useMemo(() => trips ?? sampleTrips?.trips ?? [], [trips, sampleTrips]);
+  const todayTrailGeoJson = useMemo(() => {
+    const focusM =
+      (selectedMemberId ? enrichedMembers.find((m) => m.id === selectedMemberId) : null) ??
+      enrichedMembers.find((m) => m.id === meId) ??
+      null;
+    const livePoint: [number, number] | null =
+      focusM &&
+      memberVisualState(focusM, serverNowMs) === "live" &&
+      focusM.lat !== null &&
+      focusM.lng !== null
+        ? [focusM.lng, focusM.lat]
+        : null;
+    return buildTodayTrailGeoJson(activeTrips, serverNowMs, livePoint);
+  }, [activeTrips, serverNowMs, enrichedMembers, selectedMemberId, meId]);
+
+  const trailOnRef = useRef(trailOn);
+  trailOnRef.current = trailOn;
+  const todayTrailGeoJsonRef = useRef(todayTrailGeoJson);
+  todayTrailGeoJsonRef.current = todayTrailGeoJson;
+
   // Initialize MapLibre ONCE when tab becomes active (or on explicit retry)
   useEffect(() => {
     if (!active || !mapContainerRef.current || mapRef.current) return;
@@ -525,20 +921,37 @@ export function FullScreenMapView({
           attributionControl: { compact: true },
         });
         mapRef.current = m;
+        // Start with the compact (i) attribution button collapsed so it never sits behind the bottom dock;
+        // users can still tap (i) at any time to view full Stadia/OSM credits.
+        requestAnimationFrame(() => {
+          mapContainerRef.current
+            ?.querySelector(".maplibregl-ctrl-attrib.maplibregl-compact-show")
+            ?.classList.remove("maplibregl-compact-show");
+        });
         m.on("error", (event) => {
           if (!cancelled) setRuntimeMapError(classifyMapError(event.error));
         });
         m.on("zoomend", () => {
           if (!cancelled) setZoom(m.getZoom());
         });
+        m.on("dragstart", () => {
+          autoFlyCancelledRef.current = true;
+        });
         m.on("load", () => {
           if (!cancelled) {
             setReady(true);
+            mapContainerRef.current
+              ?.querySelector(".maplibregl-ctrl-attrib.maplibregl-compact-show")
+              ?.classList.remove("maplibregl-compact-show");
           }
         });
         m.on("style.load", () => {
           if (!cancelled) {
-            syncPlaceLayers(m, placesRef.current);
+            syncPlaceLayers(m, placesRef.current, focusedContainingPlaceIdRef.current);
+            syncTrailLayers(m, trailOnRef.current, todayTrailGeoJsonRef.current);
+            mapContainerRef.current
+              ?.querySelector(".maplibregl-ctrl-attrib.maplibregl-compact-show")
+              ?.classList.remove("maplibregl-compact-show");
           }
         });
         // Mark ready right away so markers mount even if tile network is slow/offline
@@ -554,9 +967,6 @@ export function FullScreenMapView({
     // Intentionally excludes layerStyle/places so changing styles/data never recreates the map
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, mapRetryKey]);
-
-  const placesRef = useRef(places);
-  placesRef.current = places;
 
   // Cleanup map instance on unmount or retry
   useEffect(
@@ -599,9 +1009,17 @@ export function FullScreenMapView({
     }
   }, [layerStyle, isDark, ready]);
 
+  // Sync trail GeoJSON cleanly whenever trail toggle or trips change
+  useEffect(() => {
+    const m = mapRef.current;
+    if (!m || !ready) return;
+    syncTrailLayers(m, trailOn, todayTrailGeoJson);
+  }, [trailOn, todayTrailGeoJson, ready]);
+
   const flyToPoint = useCallback((lng: number, lat: number, targetZoom = 14) => {
     const m = mapRef.current;
     if (!m) return;
+    autoFlyCancelledRef.current = false;
     const reduced = prefersReducedMotion();
     m.easeTo({
       center: [lng, lat],
@@ -610,15 +1028,62 @@ export function FullScreenMapView({
     });
   }, []);
 
+  const captureCameraBeforeFocus = useCallback(() => {
+    if (savedCameraRef.current) return;
+    const m = mapRef.current as (MlMap & { getCenter?: () => { lng: number; lat: number } }) | null;
+    if (!m) {
+      savedCameraRef.current = { center: null, zoom: 11 };
+      return;
+    }
+    const centerObj = typeof m.getCenter === "function" ? m.getCenter() : null;
+    savedCameraRef.current = {
+      center: centerObj ? [centerObj.lng, centerObj.lat] : null,
+      zoom: m.getZoom(),
+    };
+  }, []);
+
+  const exitFocusMode = useCallback(() => {
+    setFocusedMemberId(null);
+    setSelectedMemberId(null);
+    setSelectedPlaceId(null);
+    setQuickPingError(null);
+    setSnap("peek");
+    const saved = savedCameraRef.current;
+    savedCameraRef.current = null;
+    const m = mapRef.current;
+    if (m && saved?.center && !autoFlyCancelledRef.current) {
+      const reduced = prefersReducedMotion();
+      m.easeTo({
+        center: saved.center,
+        zoom: saved.zoom,
+        duration: reduced ? 0 : 450,
+      });
+    }
+  }, []);
+
   useEffect(() => {
     if (!focusTarget || !active || !ready) return;
+    captureCameraBeforeFocus();
     flyToPoint(focusTarget.lng, focusTarget.lat, 15);
     if (focusTarget.memberId) {
       setSelectedMemberId(focusTarget.memberId);
+      setFocusedMemberId(focusTarget.memberId);
       setSelectedPlaceId(null);
       setSnap("half");
     }
-  }, [focusTarget, active, ready, flyToPoint]);
+  }, [focusTarget, active, ready, captureCameraBeforeFocus, flyToPoint]);
+
+  // Escape exits Focus Mode (only when no modal PingPresetSheet is open above it)
+  useEffect(() => {
+    if (!active || focusedMemberId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (pingTargetId !== null) return;
+      exitFocusMode();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [active, focusedMemberId, pingTargetId, exitFocusMode]);
 
   const fitWholeFamily = useCallback(() => {
     const m = mapRef.current;
@@ -629,6 +1094,7 @@ export function FullScreenMapView({
       ...places.map((p) => [p.lng, p.lat] as [number, number]),
     ];
     if (coords.length === 0) return;
+    autoFlyCancelledRef.current = false;
     const reduced = prefersReducedMotion();
     if (coords.length === 1 && coords[0]) {
       m.easeTo({ center: coords[0], zoom: 14, duration: reduced ? 0 : 450 });
@@ -643,46 +1109,58 @@ export function FullScreenMapView({
     });
   }, [positionedMembers, places]);
 
+  const handleSelectMember = useCallback(
+    (memberId: string, expandHalf = true) => {
+      captureCameraBeforeFocus();
+      setFocusedMemberId(memberId);
+      setSelectedMemberId(memberId);
+      setSelectedPlaceId(null);
+      setQuickPingError(null);
+      if (expandHalf) setSnap("half");
+      const target = enrichedMembers.find((m) => m.id === memberId);
+      if (target) {
+        setLiveAnnouncement(t("loc.selectedAnnouncement").replace("{name}", target.name));
+        if (target.lat !== null && target.lng !== null) {
+          flyToPoint(target.lng, target.lat, 14);
+        }
+      }
+      if (trailOn) onTrailToggle?.(true, memberId);
+    },
+    [captureCameraBeforeFocus, enrichedMembers, flyToPoint, t, trailOn, onTrailToggle],
+  );
+
   const recenterOnMe = useCallback(() => {
-    const me = members.find((m) => m.id === meId);
+    const me = enrichedMembers.find((m) => m.id === meId);
     if (me && me.lat !== null && me.lng !== null) {
+      captureCameraBeforeFocus();
       setSelectedMemberId(me.id);
+      setFocusedMemberId(me.id);
       setSelectedPlaceId(null);
       flyToPoint(me.lng, me.lat, 15);
     } else {
       onOpenSettings();
     }
-  }, [members, meId, flyToPoint, onOpenSettings]);
-
-  const handleSelectMember = useCallback(
-    (memberId: string, expandHalf = true) => {
-      setSelectedMemberId(memberId);
-      setSelectedPlaceId(null);
-      if (expandHalf) setSnap("half");
-      const target = members.find((m) => m.id === memberId);
-      if (target && target.lat !== null && target.lng !== null) {
-        flyToPoint(target.lng, target.lat, 14);
-      }
-    },
-    [members, flyToPoint],
-  );
+  }, [enrichedMembers, meId, captureCameraBeforeFocus, flyToPoint, onOpenSettings]);
 
   const handleSelectPlace = useCallback(
     (placeId: string, expandHalf = true) => {
       setSelectedPlaceId(placeId);
       setSelectedMemberId(null);
+      setFocusedMemberId(null);
+      setQuickPingError(null);
       if (expandHalf) setSnap("half");
       const target = places.find((p) => p.id === placeId);
       if (target) {
+        setLiveAnnouncement(t("loc.selectedAnnouncement").replace("{name}", target.name));
         flyToPoint(target.lng, target.lat, 15);
       }
     },
-    [places, flyToPoint],
+    [places, flyToPoint, t],
   );
 
   // Reverse geocode selected member when outside saved places
   useEffect(() => {
-    const member = members.find((m) => m.id === selectedMemberId);
+    const member = enrichedMembers.find((m) => m.id === selectedMemberId);
     if (
       snap !== "half" ||
       selectedPlaceId ||
@@ -701,7 +1179,7 @@ export function FullScreenMapView({
       setAddressLoading(false);
       return;
     }
-    const cacheKey = `${member.lat.toFixed(3)},${member.lng.toFixed(3)}`;
+    const cacheKey = reverseGeocodeCacheKey(member.lat, member.lng, member.updatedAt);
     const cached = addressCacheRef.current.get(cacheKey);
     if (cached !== undefined) {
       setResolvedAddress(cached);
@@ -725,7 +1203,7 @@ export function FullScreenMapView({
     return () => {
       cancelled = true;
     };
-  }, [snap, selectedMemberId, selectedPlaceId, members, places, resolveAddress]);
+  }, [snap, selectedMemberId, selectedPlaceId, enrichedMembers, places, resolveAddress]);
 
   // Reconcile Saved Place GeoJSON zones & center icon markers without recreating the map
   useEffect(() => {
@@ -733,17 +1211,19 @@ export function FullScreenMapView({
     const ml = mlRef.current;
     if (!m || !ml || !ready) return;
 
-    syncPlaceLayers(m, places);
+    syncPlaceLayers(m, places, focusedContainingPlaceId);
 
     const nextIds = new Set(places.map((p) => p.id));
     placeMarkersRef.current.forEach((rec, id) => {
       if (!nextIds.has(id)) {
         rec.marker.remove();
         placeMarkersRef.current.delete(id);
+        placeClickHandlersRef.current.delete(id);
       }
     });
 
     for (const p of places) {
+      placeClickHandlersRef.current.set(p.id, () => handleSelectPlace(p.id, true));
       const existing = placeMarkersRef.current.get(p.id);
       const isSelected = selectedPlaceId === p.id;
       if (existing) {
@@ -751,14 +1231,16 @@ export function FullScreenMapView({
         existing.el.className = cn("map-place-pin", isSelected && "map-place-pin-selected");
         existing.el.setAttribute("aria-pressed", String(isSelected));
       } else {
-        const el = createPlaceMarkerButton(p, isSelected, () => handleSelectPlace(p.id, true));
+        const el = createPlaceMarkerButton(p, isSelected, () =>
+          placeClickHandlersRef.current.get(p.id)?.(),
+        );
         const marker = new ml.Marker({ element: el, anchor: "center" })
           .setLngLat([p.lng, p.lat])
           .addTo(m);
         placeMarkersRef.current.set(p.id, { marker, el });
       }
     }
-  }, [places, selectedPlaceId, ready, handleSelectPlace]);
+  }, [places, selectedPlaceId, focusedContainingPlaceId, ready, handleSelectPlace]);
 
   // Throttled + smoothly animated reconciliation of member markers and clusters
   const reconcileMarkers = useCallback(() => {
@@ -768,16 +1250,18 @@ export function FullScreenMapView({
 
     const clusters = clusterMembers(positionedMembers, zoom);
     const nextIds = new Set(clusters.map((c) => c.id));
+    const now = Date.now();
+    const reduced = prefersReducedMotion();
 
     memberMarkersRef.current.forEach((rec, id) => {
       if (!nextIds.has(id)) {
         if (rec.rafId !== null) cancelAnimationFrame(rec.rafId);
         rec.marker.remove();
         memberMarkersRef.current.delete(id);
+        memberClickHandlersRef.current.delete(id);
+        clusterClickHandlersRef.current.delete(id);
       }
     });
-
-    const reduced = prefersReducedMotion();
 
     for (const cluster of clusters) {
       const targetLngLat: [number, number] = [cluster.lng, cluster.lat];
@@ -787,9 +1271,28 @@ export function FullScreenMapView({
         const member = cluster.members[0]!;
         const isMe = member.id === meId;
         const isSelected = selectedMemberId === member.id && !selectedPlaceId;
+        const dimmed = focusedMemberId !== null && member.id !== focusedMemberId;
+        const isFresh = (freshUntilRef.current.get(member.id) ?? 0) > now;
+        const state = memberVisualState(member, serverNowMs);
+        const containing = findContainingPlace(member.lat, member.lng, places);
+        const cornerKey = getMemberCornerStatusKey(member, state, containing);
+        const headingDeg = headingsByMember.get(member.id) ?? null;
+
+        memberClickHandlersRef.current.set(member.id, () => handleSelectMember(member.id, true));
+
+        const opts = {
+          isMe,
+          selected: isSelected,
+          dimmed,
+          isFresh,
+          headingDeg,
+          cornerKey,
+          cornerEmoji: cornerKey,
+          serverNowMs,
+        };
 
         if (existing) {
-          updateMemberMarkerButton(existing.el, member, isMe, isSelected, serverNowMs, t);
+          updateMemberMarkerButton(existing.el, member, opts, t);
           const [prevLng, prevLat] = existing.lngLat;
           if (
             Math.abs(prevLng - targetLngLat[0]) > 1e-6 ||
@@ -803,8 +1306,8 @@ export function FullScreenMapView({
               const startLngLat: [number, number] = [prevLng, prevLat];
               const startTime = performance.now();
               const duration = 450;
-              const step = (now: number) => {
-                const progress = Math.min(1, (now - startTime) / duration);
+              const step = (ts: number) => {
+                const progress = Math.min(1, (ts - startTime) / duration);
                 const next = interpolateLngLat(startLngLat, targetLngLat, progress);
                 existing.lngLat = next;
                 existing.marker.setLngLat(next);
@@ -818,8 +1321,8 @@ export function FullScreenMapView({
             }
           }
         } else {
-          const el = createMemberMarkerButton(member, isMe, isSelected, serverNowMs, t, () =>
-            handleSelectMember(member.id, true),
+          const el = createMemberMarkerButton(member, opts, t, () =>
+            memberClickHandlersRef.current.get(member.id)?.(),
           );
           const marker = new ml.Marker({ element: el, anchor: "center" })
             .setLngLat(targetLngLat)
@@ -833,15 +1336,18 @@ export function FullScreenMapView({
         }
       } else {
         const label = t("loc.clusterLabel").replace("{n}", String(cluster.members.length));
+        clusterClickHandlersRef.current.set(cluster.id, () => {
+          flyToPoint(cluster.lng, cluster.lat, Math.min(18, Math.ceil(zoom) + 2));
+        });
         if (existing) {
           existing.el.textContent = String(cluster.members.length);
           existing.el.setAttribute("aria-label", label);
           existing.lngLat = targetLngLat;
           existing.marker.setLngLat(targetLngLat);
         } else {
-          const el = createClusterMarkerButton(cluster.members.length, label, () => {
-            flyToPoint(cluster.lng, cluster.lat, Math.min(18, Math.ceil(zoom) + 2));
-          });
+          const el = createClusterMarkerButton(cluster.members.length, label, () =>
+            clusterClickHandlersRef.current.get(cluster.id)?.(),
+          );
           const marker = new ml.Marker({ element: el, anchor: "center" })
             .setLngLat(targetLngLat)
             .addTo(m);
@@ -866,8 +1372,11 @@ export function FullScreenMapView({
     ready,
     meId,
     selectedMemberId,
+    focusedMemberId,
     selectedPlaceId,
     serverNowMs,
+    headingsByMember,
+    freshTick,
     t,
     handleSelectMember,
     flyToPoint,
@@ -889,11 +1398,23 @@ export function FullScreenMapView({
     }, 250 - elapsed);
   }, [reconcileMarkers]);
 
+  const showFloatingDock = snap !== "full" && active;
+  const dockBottomCss = snap === "half" ? "calc(56% + 0.65rem)" : "calc(36% + 0.65rem)";
+  const showQuickPingRow =
+    Boolean(selectedMember && !selectedPlaceId && selectedMember.id !== meId && onSendPing) &&
+    quickPingPresets.length > 0;
+  const targetForTrail = selectedMemberId ?? meId;
+
   return (
     <div
       className="relative h-full w-full overflow-hidden bg-surface-strong"
       data-testid="fullscreen-map-root"
     >
+      {/* Live region announcing marker/place selection */}
+      <div role="status" aria-live="polite" data-testid="map-live-region" className="sr-only">
+        {liveAnnouncement}
+      </div>
+
       {/* Full-bleed MapLibre canvas from top safe area to screen bottom */}
       <div
         ref={mapContainerRef}
@@ -922,15 +1443,28 @@ export function FullScreenMapView({
 
       {/* Floating Top Controls (44px targets, soft blur pills, respects safe-area-inset-top) */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 mx-auto max-w-lg px-3.5 pt-[max(0.75rem,env(safe-area-inset-top))]">
-        <div className="grid grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2.5">
-          <button
-            type="button"
-            aria-label={t("map.settings")}
-            onClick={onOpenSettings}
-            className="map-float-pill pressable pointer-events-auto inline-flex size-11 items-center justify-center rounded-full text-ink"
-          >
-            <Settings className="size-5" strokeWidth={1.8} aria-hidden />
-          </button>
+        <div className="grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-2">
+          {focusedMemberId !== null ? (
+            <button
+              type="button"
+              data-testid="map-focus-back-btn"
+              aria-label={t("loc.back")}
+              onClick={exitFocusMode}
+              className="map-float-pill pressable pointer-events-auto inline-flex size-11 items-center justify-center rounded-full text-ink"
+            >
+              <ArrowLeft className="size-5" strokeWidth={2} aria-hidden />
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="map-settings-btn"
+              aria-label={t("map.settings")}
+              onClick={onOpenSettings}
+              className="map-float-pill pressable pointer-events-auto inline-flex size-11 items-center justify-center rounded-full text-ink"
+            >
+              <Settings className="size-5" strokeWidth={1.8} aria-hidden />
+            </button>
+          )}
 
           <button
             type="button"
@@ -944,15 +1478,37 @@ export function FullScreenMapView({
             <span className="truncate">{familyName || t("map.family")}</span>
           </button>
 
-          <button
-            type="button"
-            aria-label={t("loc.history")}
-            disabled={!permitted}
-            onClick={() => onOpenHistorySheet(selectedMemberId ?? meId)}
-            className="map-float-pill pressable pointer-events-auto inline-flex size-11 items-center justify-center rounded-full text-ink"
-          >
-            <History className="size-5" strokeWidth={1.8} aria-hidden />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="map-history-btn"
+              aria-label={t("loc.history")}
+              disabled={!permitted}
+              onClick={() => onOpenHistorySheet(selectedMemberId ?? meId)}
+              className="map-float-pill pressable pointer-events-auto inline-flex size-11 items-center justify-center rounded-full text-ink"
+            >
+              <History className="size-5" strokeWidth={1.8} aria-hidden />
+            </button>
+            {onOpenAlerts && (
+              <button
+                type="button"
+                data-testid="map-alerts-btn"
+                aria-label={t("m6.alerts.openAria")}
+                onClick={onOpenAlerts}
+                className="map-float-pill pressable pointer-events-auto relative inline-flex size-11 items-center justify-center rounded-full text-ink"
+              >
+                <Bell className="size-5" strokeWidth={1.8} aria-hidden />
+                {unreadAlertsCount > 0 && (
+                  <span
+                    data-testid="map-alerts-badge"
+                    className="absolute right-1 top-1 flex min-w-[18px] items-center justify-center rounded-full bg-forest px-1 text-[10px] font-bold leading-4 text-white ring-2 ring-white"
+                  >
+                    {unreadAlertsCount > 9 ? "9+" : unreadAlertsCount}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Status banners: Incoming Ping, Offline, Permission Denied, Map Load Error, Empty */}
@@ -1064,11 +1620,11 @@ export function FullScreenMapView({
         </div>
       </div>
 
-      {/* Floating Right Column Controls: recenter on me, fit whole family, map layers */}
+      {/* Floating Right Column Controls: recenter on me, fit whole family, map layers, today's trail */}
       <div
         className={cn(
           "pointer-events-none absolute right-3.5 z-20 flex flex-col gap-2.5 transition-opacity",
-          snap === "full" && "opacity-0",
+          snap !== "peek" && "opacity-0 [&>button]:pointer-events-none",
         )}
         style={{
           top: "calc(max(0.75rem, env(safe-area-inset-top)) + 4.25rem)",
@@ -1105,18 +1661,95 @@ export function FullScreenMapView({
           onClick={() => setLayerStyle((s) => (s === "light" ? "satellite" : "light"))}
           className={cn(
             "map-float-pill pressable pointer-events-auto inline-flex size-11 items-center justify-center rounded-full",
-            layerStyle === "satellite" ? "bg-forest text-white" : "text-ink",
+            layerStyle === "satellite" ? "map-float-pill-active" : "text-ink",
           )}
         >
           <Layers className="size-5" strokeWidth={1.8} aria-hidden />
         </button>
+
+        <button
+          type="button"
+          data-testid="map-trail-toggle"
+          aria-label={t("loc.trailToggle")}
+          title={t("loc.trailToggle")}
+          aria-pressed={trailOn}
+          onClick={() => {
+            setTrailOn((prev) => {
+              const next = !prev;
+              onTrailToggle?.(next, targetForTrail);
+              return next;
+            });
+          }}
+          className={cn(
+            "map-float-pill pressable pointer-events-auto inline-flex size-11 items-center justify-center rounded-full",
+            trailOn ? "map-float-pill-active" : "text-ink",
+          )}
+        >
+          <Route className="size-5" strokeWidth={1.8} aria-hidden />
+        </button>
       </div>
+
+      {/* Floating Bottom Controls above BottomSheet (Quick Ping Row + Check in / SOS) */}
+      {showFloatingDock && (showQuickPingRow || onOpenCheckIn || onSosHoldComplete) && (
+        <div
+          className="pointer-events-none absolute inset-x-0 z-20 mx-auto flex max-w-lg flex-col gap-2 px-3.5"
+          style={{ bottom: dockBottomCss }}
+        >
+          {showQuickPingRow && selectedMember && (
+            <QuickPingRow
+              recipient={selectedMember}
+              presets={quickPingPresets}
+              sending={pingSending}
+              cooldownRemainingMs={cooldownFor(selectedMember.id)}
+              errorMessage={quickPingError}
+              onSelectPreset={(type) => {
+                void sendPingToMember(selectedMember.id, type, "quick");
+              }}
+              onOpenMore={() => {
+                setPingError(null);
+                setPingTargetId(selectedMember.id);
+              }}
+            />
+          )}
+
+          {(onOpenCheckIn || onSosHoldComplete) && (
+            <div className="flex items-center gap-2">
+              {onOpenCheckIn && (
+                <button
+                  type="button"
+                  data-testid="map-checkin-btn"
+                  onClick={onOpenCheckIn}
+                  className="map-float-pill pressable pointer-events-auto inline-flex min-h-11 items-center gap-1.5 rounded-full bg-mint/90 px-3.5 text-xs font-bold text-forest"
+                >
+                  <ShieldCheck className="size-4 shrink-0" aria-hidden />
+                  <span>{t("m6.checkin.quickBtn")}</span>
+                </button>
+              )}
+              {onSosHoldComplete && (
+                <div className="pointer-events-auto">
+                  <SosHoldButton
+                    activeSos={activeOwnSos}
+                    onHoldComplete={onSosHoldComplete}
+                    onOpenActive={() => onOpenActiveSos?.()}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Embedded 3-snap BottomSheet (map stays interactive above it; floats cleanly behind nav) */}
       <div className="pointer-events-none absolute inset-0 z-30">
         <BottomSheet
           open={active}
-          onClose={() => setSnap("peek")}
+          onClose={() => {
+            if (focusedMemberId !== null || selectedMemberId !== null || selectedPlaceId !== null) {
+              exitFocusMode();
+            } else {
+              setSnap("peek");
+            }
+          }}
           presentation="embedded"
           label={t("loc.map")}
           snapPoints={SHEET_SNAPS}
@@ -1134,7 +1767,7 @@ export function FullScreenMapView({
             permitted={permitted}
             serverNowMs={serverNowMs}
             settings={settings}
-            members={members}
+            members={enrichedMembers}
             places={places}
             selectedMemberId={selectedMemberId}
             selectedPlaceId={selectedPlaceId}
@@ -1143,8 +1776,9 @@ export function FullScreenMapView({
             sampleTrips={sampleTrips}
             onSelectMember={handleSelectMember}
             onSelectPlace={handleSelectPlace}
+            onClearSelection={exitFocusMode}
             onCenterMember={(id) => {
-              const target = members.find((m) => m.id === id);
+              const target = enrichedMembers.find((m) => m.id === id);
               if (target && target.lat !== null && target.lng !== null) {
                 flyToPoint(target.lng, target.lat, 15);
               }
@@ -1157,6 +1791,7 @@ export function FullScreenMapView({
             onOpenPlacesSheet={onOpenPlacesSheet}
             onOpenHistorySheet={onOpenHistorySheet}
             onSnapChange={setSnap}
+            onPauseSharing={onPauseSharing}
             canPingMember={canPingMember}
             latestPingToMember={latestPingToMember}
             onOpenPingSheet={
@@ -1167,12 +1802,6 @@ export function FullScreenMapView({
                   }
                 : undefined
             }
-            activeOwnSos={activeOwnSos}
-            onSosHoldComplete={onSosHoldComplete}
-            onOpenActiveSos={onOpenActiveSos}
-            onOpenCheckIn={onOpenCheckIn}
-            onOpenAlerts={onOpenAlerts}
-            unreadAlertsCount={unreadAlertsCount}
           />
         </BottomSheet>
       </div>
@@ -1186,6 +1815,7 @@ export function FullScreenMapView({
         recipient={pingTarget}
         presets={pingTargetPresets}
         sending={pingSending}
+        cooldownRemainingMs={cooldownFor(pingTargetId)}
         errorMessage={pingError}
         onSelectPreset={(type) => {
           void handleSendPreset(type);
@@ -1193,7 +1823,11 @@ export function FullScreenMapView({
       />
 
       <PingSentToast visible={active && sentToastVisible} />
-      <SnowballBurstOverlay triggerNonce={active ? snowballNonce : 0} />
+      <PingBurst
+        type={active ? burstState.type : null}
+        intensity={burstState.intensity}
+        triggerNonce={active ? burstState.nonce : 0}
+      />
     </div>
   );
 }

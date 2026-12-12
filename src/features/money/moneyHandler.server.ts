@@ -29,7 +29,10 @@ import {
   canChildMoveDirectly,
   canReverseLedgerEntry,
   computeDueAllowancePeriods,
+  effectiveRuleStartPeriod,
   isAdultRole,
+  isAllowedAllowanceSettlementPeriod,
+  isValidPeriodForFrequency,
   requestLedgerIds,
   reversalEntryId,
 } from "./logic";
@@ -637,7 +640,11 @@ async function handleDecidePurchaseRequest(actor: VerifiedActor, body: Record<st
   }
 }
 
-function parseAllowanceRuleDoc(id: string, data: Record<string, unknown>): AllowanceRule | null {
+function parseAllowanceRuleDoc(
+  id: string,
+  data: Record<string, unknown>,
+  now: Date = new Date(),
+): { rule: AllowanceRule; needsStartPeriodMigration: boolean } | null {
   const childMemberId = data["childMemberId"];
   const amountMinor = Number(data["amountMinor"] ?? 0);
   const frequency = data["frequency"];
@@ -656,21 +663,40 @@ function parseAllowanceRuleDoc(id: string, data: Record<string, unknown>): Allow
     savePct: Number(splitRaw["savePct"] ?? 0),
     givePct: Number(splitRaw["givePct"] ?? 0),
   };
+  const freq = frequency as AllowanceFrequency;
+  const lastSettledPeriod =
+    typeof data["lastSettledPeriod"] === "string" ? data["lastSettledPeriod"] : null;
+  const createdAt = String(data["createdAt"] ?? "");
+  const rawStart = typeof data["startPeriod"] === "string" ? data["startPeriod"] : null;
+  const hasValidStoredStart = rawStart !== null && isValidPeriodForFrequency(freq, rawStart);
+  const startPeriod = effectiveRuleStartPeriod(
+    {
+      frequency: freq,
+      startPeriod: hasValidStoredStart ? rawStart : null,
+      lastSettledPeriod,
+      createdAt,
+    },
+    now,
+  );
+
   return {
-    id,
-    childMemberId,
-    amountMinor,
-    frequency: frequency as AllowanceFrequency,
-    dayOfWeek: data["dayOfWeek"] === null ? null : Number(data["dayOfWeek"]),
-    dayOfMonth: data["dayOfMonth"] === null ? null : Number(data["dayOfMonth"]),
-    split,
-    active: Boolean(data["active"]),
-    pausedUntil: typeof data["pausedUntil"] === "string" ? data["pausedUntil"] : null,
-    createdBy: String(data["createdBy"] ?? ""),
-    lastSettledPeriod:
-      typeof data["lastSettledPeriod"] === "string" ? data["lastSettledPeriod"] : null,
-    createdAt: String(data["createdAt"] ?? ""),
-    updatedAt: String(data["updatedAt"] ?? ""),
+    rule: {
+      id,
+      childMemberId,
+      amountMinor,
+      frequency: freq,
+      dayOfWeek: data["dayOfWeek"] === null ? null : Number(data["dayOfWeek"]),
+      dayOfMonth: data["dayOfMonth"] === null ? null : Number(data["dayOfMonth"]),
+      split,
+      active: Boolean(data["active"]),
+      pausedUntil: typeof data["pausedUntil"] === "string" ? data["pausedUntil"] : null,
+      createdBy: String(data["createdBy"] ?? ""),
+      startPeriod,
+      lastSettledPeriod,
+      createdAt,
+      updatedAt: String(data["updatedAt"] ?? ""),
+    },
+    needsStartPeriodMigration: !hasValidStoredStart,
   };
 }
 
@@ -708,10 +734,52 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
   let totalPeriodsSettled = 0;
 
   for (const row of ruleDocs) {
-    const rule = parseAllowanceRuleDoc(row.id, row.data);
-    if (!rule || !rule.active) continue;
-    const duePeriods = computeDueAllowancePeriods(rule, now, MAX_MISSED_ALLOWANCE_PERIODS);
-    if (duePeriods.length === 0) continue;
+    const parsedRow = parseAllowanceRuleDoc(row.id, row.data, now);
+    if (!parsedRow) continue;
+    const { rule, needsStartPeriodMigration } = parsedRow;
+
+    const duePeriods = rule.active
+      ? computeDueAllowancePeriods(rule, now, MAX_MISSED_ALLOWANCE_PERIODS)
+      : [];
+
+    // Lazily migrate legacy rules missing startPeriod when an adult runs settlement and no periods are due
+    if (duePeriods.length === 0) {
+      if (needsStartPeriodMigration && adult) {
+        const tx = await beginFirestoreTransaction(actor.idToken);
+        try {
+          const freshDoc = await getDocInTransaction(
+            `families/${actor.familyId}/allowanceRules/${rule.id}`,
+            tx,
+            actor.idToken,
+          );
+          if (freshDoc?.updateTime) {
+            const freshParsed = parseAllowanceRuleDoc(freshDoc.id, freshDoc.data, now);
+            if (freshParsed?.needsStartPeriodMigration) {
+              await commitFirestoreTransaction(
+                tx,
+                [
+                  buildUpdateWrite(
+                    `families/${actor.familyId}/allowanceRules/${rule.id}`,
+                    { startPeriod: strVal(freshParsed.rule.startPeriod) },
+                    freshDoc.updateTime,
+                    ["updatedAt"],
+                    ["startPeriod"],
+                  ),
+                ],
+                actor.idToken,
+              );
+            } else {
+              await rollbackFirestoreTransaction(tx, actor.idToken);
+            }
+          } else {
+            await rollbackFirestoreTransaction(tx, actor.idToken);
+          }
+        } catch {
+          await rollbackFirestoreTransaction(tx, actor.idToken);
+        }
+      }
+      continue;
+    }
 
     const item: SettleSummaryItem = {
       ruleId: rule.id,
@@ -733,9 +801,13 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
           await rollbackFirestoreTransaction(tx, actor.idToken);
           break;
         }
-        const freshRule = parseAllowanceRuleDoc(freshRuleDoc.id, freshRuleDoc.data);
+        const freshParsed = parseAllowanceRuleDoc(freshRuleDoc.id, freshRuleDoc.data, now);
+        if (!freshParsed) {
+          await rollbackFirestoreTransaction(tx, actor.idToken);
+          break;
+        }
+        const freshRule = freshParsed.rule;
         if (
-          !freshRule ||
           !freshRule.active ||
           (freshRule.pausedUntil && Date.parse(freshRule.pausedUntil) > now.getTime())
         ) {
@@ -745,6 +817,12 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
         if (freshRule.lastSettledPeriod && freshRule.lastSettledPeriod >= period) {
           await rollbackFirestoreTransaction(tx, actor.idToken);
           item.skippedAlreadyPaid.push(period);
+          continue;
+        }
+        if (
+          !isAllowedAllowanceSettlementPeriod(freshRule, period, now, MAX_MISSED_ALLOWANCE_PERIODS)
+        ) {
+          await rollbackFirestoreTransaction(tx, actor.idToken);
           continue;
         }
 
@@ -782,6 +860,15 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
         }
 
         const nextBalances = applyLedgerDeltas(current, deltas, actor.role);
+        const ruleUpdateFields: Record<string, FirestoreValue> = {
+          lastSettledPeriod: strVal(period),
+        };
+        const ruleUpdateMask = ["lastSettledPeriod"];
+        if (freshParsed.needsStartPeriodMigration) {
+          ruleUpdateFields["startPeriod"] = strVal(freshRule.startPeriod);
+          ruleUpdateMask.push("startPeriod");
+        }
+
         const writes: FirestoreRestWrite[] = [
           ...ledgerWrites,
           buildAccountWrite(
@@ -793,10 +880,10 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
           ),
           buildUpdateWrite(
             `families/${actor.familyId}/allowanceRules/${freshRule.id}`,
-            { lastSettledPeriod: strVal(period) },
+            ruleUpdateFields,
             freshRuleDoc.updateTime,
             ["updatedAt"],
-            ["lastSettledPeriod"],
+            ruleUpdateMask,
           ),
           buildAuditWrite(actor, {
             action: "money_allowance_settled",

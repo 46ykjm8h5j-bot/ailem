@@ -10,6 +10,7 @@ import {
 import { Loader2, ArrowLeft } from "lucide-react";
 import { useT } from "@/i18n";
 import { Button, IconButton } from "@/components/ailem/primitives";
+import { BrandLogo } from "@/components/ailem/BrandLogo";
 import type { AccountError } from "./rules";
 import type { Dict } from "@/i18n/en";
 
@@ -32,13 +33,7 @@ export function AccountFrame({
           {onBack ? (
             <IconButton icon={ArrowLeft} label={t("ob.back")} onClick={onBack} />
           ) : (
-            <div className="flex items-center gap-2.5">
-              <span
-                className="size-8 rounded-full border-[5px] border-forest border-r-transparent"
-                aria-hidden
-              />
-              <span className="text-lg font-extrabold text-ink">{t("acct.brand")}</span>
-            </div>
+            <BrandLogo size={36} />
           )}
           {title && <span className="text-sm font-semibold text-forest">{title}</span>}
           {headerAction}

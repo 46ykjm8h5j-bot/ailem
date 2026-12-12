@@ -42,6 +42,7 @@ export function focusSheet(root: HTMLElement) {
   )?.focus({ preventScroll: true });
 }
 function syncInert() {
+  if (typeof document === "undefined" || !document.body) return;
   const top = layers.filter((layer) => layer.modal).at(-1);
   for (const child of Array.from(document.body.children)) {
     if (!(child instanceof HTMLElement) || child.matches("script,style,link,[data-sheet-exit]"))
@@ -56,8 +57,8 @@ function syncInert() {
   }
 }
 function lockScroll() {
-  const x = window.scrollX;
-  const y = window.scrollY;
+  const x = typeof window !== "undefined" ? window.scrollX : 0;
+  const y = typeof window !== "undefined" ? window.scrollY : 0;
   const elements = [
     document.documentElement,
     document.body,
@@ -76,7 +77,9 @@ function lockScroll() {
       state.element.scrollTop = state.top;
       state.element.scrollLeft = state.left;
     }
-    window.scrollTo(x, y);
+    if (typeof window !== "undefined") {
+      window.scrollTo(x, y);
+    }
   };
 }
 function topLayer() {
@@ -126,6 +129,7 @@ function onBack() {
   top.close();
 }
 function unwindHistory() {
+  if (typeof window === "undefined") return;
   const marker: unknown = window.history.state?.["ailemSheet"];
   if (typeof marker === "string" && !layers.some((layer) => layer.id === marker)) {
     pendingBack++;
@@ -150,6 +154,7 @@ function onHistoryBack(event: PopStateEvent) {
     unwindHistory();
 }
 function listen(enabled: boolean) {
+  if (typeof document === "undefined") return;
   if (enabled) {
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("focusin", onFocus, true);
@@ -193,7 +198,12 @@ export function acquireSheet(root: HTMLElement, close: () => void, modal = true)
     const wasTop = topLayer() === lease;
     const index = layers.indexOf(lease);
     if (index >= 0) layers.splice(index, 1);
-    if (modal && !lease.popped && window.history.state?.["ailemSheet"] === lease.id) {
+    if (
+      modal &&
+      !lease.popped &&
+      typeof window !== "undefined" &&
+      window.history?.state?.["ailemSheet"] === lease.id
+    ) {
       // The next pop acknowledges this close; it must not also close the parent.
       pendingBack++;
       window.history.back();
@@ -255,7 +265,9 @@ export function exitSheetSnapshot(root: HTMLElement, release: () => void) {
     if (panel) panel.style.removeProperty("transform");
   });
   window.setTimeout(() => {
-    window.cancelAnimationFrame(frame);
+    if (typeof window !== "undefined") {
+      window.cancelAnimationFrame(frame);
+    }
     clone.remove();
     release();
   }, duration + 32);

@@ -724,7 +724,7 @@
     },
     "AllowanceRule": {
       "title": "AllowanceRule",
-      "description": "Adult-configured recurring allowance rule with percentage split summing to 100.",
+      "description": "Adult-configured recurring allowance rule with percentage split summing to 100 and immutable startPeriod lower bound.",
       "type": "object",
       "properties": {
         "childMemberId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -736,7 +736,8 @@
         "active": { "type": "boolean" },
         "pausedUntil": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "lastSettledPeriod": { "type": "string", "maxLength": 10 },
+        "startPeriod": { "type": "string", "minLength": 7, "maxLength": 8 },
+        "lastSettledPeriod": { "type": "string", "maxLength": 8 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -750,6 +751,7 @@
         "active",
         "pausedUntil",
         "createdBy",
+        "startPeriod",
         "lastSettledPeriod",
         "createdAt",
         "updatedAt"
@@ -790,7 +792,7 @@
     },
     "SavingsGoal": {
       "title": "SavingsGoal",
-      "description": "Child savings or giving goal tracked manually.",
+      "description": "Child savings or giving target tracker (target tracking only, not money; does not modify bucket balances).",
       "type": "object",
       "properties": {
         "childMemberId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -883,7 +885,16 @@
         "audience": { "type": "string", "enum": ["family", "adults", "guardians"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["memberId", "placeId", "lat", "lng", "accuracyM", "note", "audience", "createdAt"]
+      "required": [
+        "memberId",
+        "placeId",
+        "lat",
+        "lng",
+        "accuracyM",
+        "note",
+        "audience",
+        "createdAt"
+      ]
     },
     "PlacePresence": {
       "title": "PlacePresence",
@@ -977,7 +988,12 @@
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 80 },
         "relation": { "type": "string", "maxLength": 60 },
-        "phone": { "type": "string", "minLength": 3, "maxLength": 30, "pattern": "^[+0-9()\\-\\s]{3,30}$" },
+        "phone": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[+0-9()\\-\\s]{3,30}$"
+        },
         "memberVisibility": { "type": "string", "enum": ["family", "adults_only"] },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -999,7 +1015,10 @@
       "type": "object",
       "properties": {
         "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "bloodType": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "bloodType": {
+          "type": "string",
+          "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]
+        },
         "allergies": { "type": "string", "maxLength": 300 },
         "medications": { "type": "string", "maxLength": 300 },
         "doctor": { "type": "string", "maxLength": 160 },

@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { BrandLogo } from "@/components/ailem/BrandLogo";
 import { Button } from "@/components/ailem/primitives";
 import { useT } from "@/i18n";
 
@@ -16,8 +17,8 @@ function ErrorFallback({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-6 text-center">
       <div className="max-w-sm rounded-[28px] bg-surface p-6 shadow-float">
-        <h1 className="text-xl font-extrabold text-ink">{t("acct.brand")}</h1>
-        <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+        <BrandLogo size={44} className="mx-auto" />
+        <p className="mt-4 text-sm leading-relaxed text-muted-foreground">
           {t("acct.error.generic")}
         </p>
         <Button className="mt-6 w-full" onClick={onRetry}>

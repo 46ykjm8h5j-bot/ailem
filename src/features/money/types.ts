@@ -61,6 +61,7 @@ export interface AllowanceRule {
   active: boolean;
   pausedUntil: string | null;
   createdBy: string;
+  startPeriod: string;
   lastSettledPeriod: string | null;
   createdAt: string;
   updatedAt: string;

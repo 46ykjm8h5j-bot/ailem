@@ -14,7 +14,7 @@ import {
   where,
 } from "firebase/firestore";
 import { auth, db, tsToIso, tsToIsoRequired } from "@/integrations/firebase/firebase";
-import { MAX_SAFE_MINOR } from "./logic";
+import { MAX_SAFE_MINOR, currentPeriodForFrequency, effectiveRuleStartPeriod } from "./logic";
 import type {
   AllowanceFrequency,
   AllowanceRule,
@@ -187,6 +187,10 @@ export async function cancelPurchaseRequestClient(params: {
 export async function saveAllowanceRuleClient(params: {
   familyId: string;
   ruleId?: string;
+  existingRule?: Pick<
+    AllowanceRule,
+    "frequency" | "startPeriod" | "lastSettledPeriod" | "createdAt"
+  >;
   childMemberId: string;
   createdBy: string;
   amountMinor: number;
@@ -200,9 +204,12 @@ export async function saveAllowanceRuleClient(params: {
   const pausedTs = params.pausedUntilIso
     ? Timestamp.fromDate(new Date(`${params.pausedUntilIso}T00:00:00Z`))
     : null;
+  const now = new Date();
   try {
     if (params.ruleId) {
-      await updateDoc(doc(db, "families", params.familyId, "allowanceRules", params.ruleId), {
+      const freqChanged =
+        params.existingRule !== undefined && params.existingRule.frequency !== params.frequency;
+      const updatePayload: Record<string, unknown> = {
         amountMinor: params.amountMinor,
         frequency: params.frequency,
         dayOfWeek: params.frequency === "weekly" ? params.dayOfWeek : null,
@@ -215,7 +222,17 @@ export async function saveAllowanceRuleClient(params: {
         active: params.active,
         pausedUntil: pausedTs,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (freqChanged) {
+        updatePayload["startPeriod"] = currentPeriodForFrequency(params.frequency, now);
+        updatePayload["lastSettledPeriod"] = null;
+      } else if (params.existingRule) {
+        updatePayload["startPeriod"] = effectiveRuleStartPeriod(params.existingRule, now);
+      }
+      await updateDoc(
+        doc(db, "families", params.familyId, "allowanceRules", params.ruleId),
+        updatePayload,
+      );
       return { ok: true, id: params.ruleId };
     }
     const id = makeClientId("rule");
@@ -233,6 +250,7 @@ export async function saveAllowanceRuleClient(params: {
       active: params.active,
       pausedUntil: pausedTs,
       createdBy: params.createdBy,
+      startPeriod: currentPeriodForFrequency(params.frequency, now),
       lastSettledPeriod: null,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -360,11 +378,21 @@ function decodeLedgerEntry(id: string, data: Record<string, unknown>): MoneyLedg
 
 function decodeAllowanceRule(id: string, data: Record<string, unknown>): AllowanceRule {
   const splitRaw = (data["split"] as Record<string, unknown> | undefined) ?? {};
+  const frequency = (data["frequency"] as AllowanceFrequency) ?? "weekly";
+  const lastSettledPeriod =
+    typeof data["lastSettledPeriod"] === "string" ? data["lastSettledPeriod"] : null;
+  const createdAt = tsToIsoRequired(data["createdAt"]);
+  const startPeriod = effectiveRuleStartPeriod({
+    frequency,
+    startPeriod: typeof data["startPeriod"] === "string" ? data["startPeriod"] : null,
+    lastSettledPeriod,
+    createdAt,
+  });
   return {
     id,
     childMemberId: String(data["childMemberId"] ?? ""),
     amountMinor: Number(data["amountMinor"] ?? 0),
-    frequency: (data["frequency"] as AllowanceFrequency) ?? "weekly",
+    frequency,
     dayOfWeek:
       data["dayOfWeek"] === null || data["dayOfWeek"] === undefined
         ? null
@@ -381,9 +409,9 @@ function decodeAllowanceRule(id: string, data: Record<string, unknown>): Allowan
     active: Boolean(data["active"]),
     pausedUntil: tsToIso(data["pausedUntil"]),
     createdBy: String(data["createdBy"] ?? ""),
-    lastSettledPeriod:
-      typeof data["lastSettledPeriod"] === "string" ? data["lastSettledPeriod"] : null,
-    createdAt: tsToIsoRequired(data["createdAt"]),
+    startPeriod,
+    lastSettledPeriod,
+    createdAt,
     updatedAt: tsToIsoRequired(data["updatedAt"]),
   };
 }

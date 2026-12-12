@@ -7,7 +7,18 @@ import tseslint from "typescript-eslint";
 import firebaseRulesPlugin from "@firebase/eslint-plugin-security-rules";
 
 export default tseslint.config(
-  { ignores: ["dist", "dist/**/*", ".output", ".vinxi", "server.js", "server.ts"] },
+  {
+    ignores: [
+      "dist",
+      "dist/**/*",
+      ".output",
+      ".vinxi",
+      "server.js",
+      "server.ts",
+      ".aistudio",
+      ".aistudio/**/*",
+    ],
+  },
   firebaseRulesPlugin.configs["flat/recommended"],
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended, eslintPluginPrettier],

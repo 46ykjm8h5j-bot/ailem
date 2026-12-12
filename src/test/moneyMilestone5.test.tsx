@@ -15,9 +15,21 @@ import {
   canReverseLedgerEntry,
   computeDueAllowancePeriods,
   computeNextAllowanceDate,
+  currentPeriodForFrequency,
+  dec31Weekday,
+  effectiveRuleStartPeriod,
+  formatIsoWeekPeriod,
+  isAllowedAllowanceSettlementPeriod,
+  isValidIsoWeekPeriod,
+  isValidMonthPeriod,
   isValidSplit,
+  isoWeekPeriodIndex,
+  isoWeeksInYear,
+  periodDistance,
   requestLedgerIds,
   reversalEntryId,
+  startOfIsoWeekPeriod,
+  utcIsoDayOfWeek,
   verifyAccountMatchesLedger,
 } from "@/features/money/logic";
 import { handleMoneyRequest } from "@/features/money/moneyHandler.server";
@@ -297,6 +309,7 @@ describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules
       active: true,
       pausedUntil: null,
       createdBy: "m-owner",
+      startPeriod: "2026-W31",
       lastSettledPeriod: "2026-W35",
       createdAt: "2026-08-01T00:00:00Z",
       updatedAt: "2026-08-01T00:00:00Z",
@@ -310,6 +323,7 @@ describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules
       frequency: "monthly",
       dayOfWeek: null,
       dayOfMonth: 1,
+      startPeriod: "2026-08",
       lastSettledPeriod: "2026-09",
     };
     const dueMonthly = computeDueAllowancePeriods(monthlyRule, new Date("2026-12-12T12:00:00Z"));
@@ -642,5 +656,332 @@ describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules
     const btn = screen.getByRole("button");
     fireEvent.click(btn);
     expect(btn.textContent).toContain("AILEM");
+  });
+
+  // Test 12: Exact CEL ISO-week and monotonic week-index parity across 1999-2040 (every single day)
+  it("12. CEL ISO-week formula and isoWeekPeriodIndex match JS ISO weeks across 1999–2040 including year-end & 53-week years", () => {
+    const celCurrentIsoYearWeek = (d: Date): string => {
+      const y = d.getUTCFullYear();
+      const jan1 = Date.UTC(y, 0, 1);
+      const dayOfYear = Math.floor((d.getTime() - jan1) / 86_400_000) + 1;
+      const dayOfWeek = utcIsoDayOfWeek(d);
+      const rawW = Math.trunc((dayOfYear - dayOfWeek + 10) / 7);
+      const maxW = isoWeeksInYear(y);
+      const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
+      if (rawW < 1) return `${y - 1}-W${pad(isoWeeksInYear(y - 1))}`;
+      if (rawW > maxW) return `${y + 1}-W01`;
+      return `${y}-W${pad(rawW)}`;
+    };
+
+    // Exhaustively test every single UTC date from 1999-12-25 to 2040-01-10
+    const startMs = Date.UTC(1999, 11, 25);
+    const endMs = Date.UTC(2040, 0, 10);
+    let prevWeekPeriod: string | null = null;
+    let prevWeekIdx: number | null = null;
+    for (let ms = startMs; ms <= endMs; ms += 86_400_000) {
+      const d = new Date(ms);
+      const jsPeriod = formatIsoWeekPeriod(d);
+      const celPeriod = celCurrentIsoYearWeek(d);
+      expect(celPeriod).toBe(jsPeriod);
+      expect(isValidIsoWeekPeriod(celPeriod)).toBe(true);
+      const idx = isoWeekPeriodIndex(celPeriod);
+      if (prevWeekPeriod !== null && prevWeekPeriod !== celPeriod) {
+        expect(idx - (prevWeekIdx as number)).toBe(1);
+      }
+      prevWeekPeriod = celPeriod;
+      prevWeekIdx = idx;
+    }
+
+    // Specific 53-week & year-end checks
+    expect(dec31Weekday(2026)).toBe(4); // Thursday -> 2026 has 53 ISO weeks
+    expect(isoWeeksInYear(2026)).toBe(53);
+    expect(isoWeeksInYear(2025)).toBe(52);
+    expect(isValidIsoWeekPeriod("2026-W53")).toBe(true);
+    expect(isValidIsoWeekPeriod("2025-W53")).toBe(false);
+    expect(isValidMonthPeriod("2000-01")).toBe(true);
+    expect(isValidMonthPeriod("1969-12")).toBe(false);
+
+    // Dec 31, 2026 is 2026-W53, so 2027-W01 is still FUTURE and must not be allowed early
+    const dec31_2026 = new Date("2026-12-31T23:59:59Z");
+    expect(currentPeriodForFrequency("weekly", dec31_2026)).toBe("2026-W53");
+    // Dec 29, 2025 is Monday of 2026-W01 (real year-end rollover)
+    const dec29_2025 = new Date("2025-12-29T12:00:00Z");
+    expect(currentPeriodForFrequency("weekly", dec29_2025)).toBe("2026-W01");
+    expect(startOfIsoWeekPeriod("2026-W01")?.toISOString().slice(0, 10)).toBe("2025-12-29");
+    expect(periodDistance("weekly", "2025-W52", "2026-W01")).toBe(1);
+    expect(periodDistance("weekly", "2026-W53", "2027-W01")).toBe(1);
+  });
+
+  // Test 13: All 6 allowance settlement security abuse/valid cases
+  it("13. allowance settlement bounds block 2000-01, pre-startPeriod, future, duplicate, and 9th missed period while allowing current period", () => {
+    const now = new Date("2026-12-12T12:00:00Z"); // 2026-12 and 2026-W50
+    const newMonthlyRule = {
+      frequency: "monthly" as const,
+      startPeriod: "2026-12",
+      lastSettledPeriod: null,
+      createdAt: "2026-12-01T00:00:00Z",
+    };
+
+    // 1. child settles 2000-01 -> DENIED
+    expect(isAllowedAllowanceSettlementPeriod(newMonthlyRule, "2000-01", now)).toBe(false);
+    // 2. period before startPeriod -> DENIED
+    expect(isAllowedAllowanceSettlementPeriod(newMonthlyRule, "2026-11", now)).toBe(false);
+    // 3. future period (monthly & weekly) -> DENIED
+    expect(isAllowedAllowanceSettlementPeriod(newMonthlyRule, "2027-01", now)).toBe(false);
+    expect(
+      isAllowedAllowanceSettlementPeriod(
+        {
+          frequency: "weekly",
+          startPeriod: "2026-W50",
+          lastSettledPeriod: null,
+          createdAt: "2026-12-07T00:00:00Z",
+        },
+        "2026-W51",
+        now,
+      ),
+    ).toBe(false);
+    // 4. same period twice -> DENIED
+    expect(
+      isAllowedAllowanceSettlementPeriod(
+        { ...newMonthlyRule, lastSettledPeriod: "2026-12" },
+        "2026-12",
+        now,
+      ),
+    ).toBe(false);
+    // 5. 9th missed period in one go -> DENIED (both lastSettledPeriod != null and == null)
+    expect(
+      isAllowedAllowanceSettlementPeriod(
+        {
+          frequency: "monthly",
+          startPeriod: "2026-01",
+          lastSettledPeriod: "2026-02",
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        "2026-11", // distance 9 from 2026-02 -> 9th missed period
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedAllowanceSettlementPeriod(
+        {
+          frequency: "monthly",
+          startPeriod: "2026-01",
+          lastSettledPeriod: "2026-02",
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        "2026-10", // distance 8 from 2026-02 -> 8th missed period allowed
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedAllowanceSettlementPeriod(
+        {
+          frequency: "monthly",
+          startPeriod: "2026-01",
+          lastSettledPeriod: null,
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        "2026-09", // distance 8 from 2026-01 -> 9th period when null -> DENIED
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedAllowanceSettlementPeriod(
+        {
+          frequency: "monthly",
+          startPeriod: "2026-01",
+          lastSettledPeriod: null,
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        "2026-08", // distance 7 from 2026-01 -> 8th period when null -> ALLOWED
+        now,
+      ),
+    ).toBe(true);
+
+    // 6. valid current period -> ALLOWED
+    expect(isAllowedAllowanceSettlementPeriod(newMonthlyRule, "2026-12", now)).toBe(true);
+    expect(
+      isAllowedAllowanceSettlementPeriod(
+        {
+          frequency: "weekly",
+          startPeriod: "2026-W50",
+          lastSettledPeriod: null,
+          createdAt: "2026-12-07T00:00:00Z",
+        },
+        "2026-W50",
+        now,
+      ),
+    ).toBe(true);
+  });
+
+  // Test 14: Legacy rule missing startPeriod migrates automatically during settlement
+  it("14. server migrates legacy allowanceRules missing startPeriod to lastSettledPeriod or creation period", async () => {
+    const legacyWithLast = effectiveRuleStartPeriod({
+      frequency: "weekly",
+      startPeriod: null,
+      lastSettledPeriod: "2026-W49",
+      createdAt: "2026-10-01T00:00:00Z",
+    });
+    expect(legacyWithLast).toBe("2026-W49");
+
+    const legacyWithoutLast = effectiveRuleStartPeriod({
+      frequency: "monthly",
+      startPeriod: null,
+      lastSettledPeriod: null,
+      createdAt: "2026-11-05T00:00:00Z",
+    });
+    expect(legacyWithoutLast).toBe("2026-11");
+
+    const commitBodies: Array<{
+      writes?: Array<{ update?: { fields?: Record<string, unknown> } }>;
+    }> = [];
+    const now = new Date();
+    const curMonth = currentPeriodForFrequency("monthly", now);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("accounts:lookup")) {
+          return new Response(
+            JSON.stringify({ users: [{ localId: "u-adult", emailVerified: true }] }),
+          );
+        }
+        if (url.includes("memberByUid/u-adult")) {
+          return new Response(
+            JSON.stringify({
+              name: "projects/p/databases/d/documents/families/fam1/memberByUid/u-adult",
+              fields: {
+                member_id: { stringValue: "m-adult" },
+                role: { stringValue: "adult" },
+                status: { stringValue: "active" },
+              },
+            }),
+          );
+        }
+        if (url.includes(":runQuery")) {
+          return new Response(
+            JSON.stringify([
+              {
+                document: {
+                  name: "projects/p/databases/d/documents/families/fam1/allowanceRules/legacyRule",
+                  fields: {
+                    childMemberId: { stringValue: "m-child1" },
+                    amountMinor: { integerValue: "1000" },
+                    frequency: { stringValue: "monthly" },
+                    dayOfWeek: { nullValue: null },
+                    dayOfMonth: { integerValue: "1" },
+                    split: {
+                      mapValue: {
+                        fields: {
+                          spendPct: { integerValue: "70" },
+                          savePct: { integerValue: "20" },
+                          givePct: { integerValue: "10" },
+                        },
+                      },
+                    },
+                    active: { booleanValue: true },
+                    pausedUntil: { nullValue: null },
+                    createdBy: { stringValue: "m-owner" },
+                    lastSettledPeriod: { stringValue: curMonth },
+                    createdAt: { timestampValue: "2026-01-01T00:00:00Z" },
+                    updatedAt: { timestampValue: "2026-12-01T00:00:00Z" },
+                  },
+                },
+              },
+            ]),
+          );
+        }
+        if (url.includes(":beginTransaction")) {
+          return new Response(JSON.stringify({ transaction: "tx-mig" }));
+        }
+        if (url.includes("allowanceRules/legacyRule")) {
+          return new Response(
+            JSON.stringify({
+              name: "projects/p/databases/d/documents/families/fam1/allowanceRules/legacyRule",
+              updateTime: "2026-12-01T00:00:00Z",
+              fields: {
+                childMemberId: { stringValue: "m-child1" },
+                amountMinor: { integerValue: "1000" },
+                frequency: { stringValue: "monthly" },
+                dayOfWeek: { nullValue: null },
+                dayOfMonth: { integerValue: "1" },
+                split: {
+                  mapValue: {
+                    fields: {
+                      spendPct: { integerValue: "70" },
+                      savePct: { integerValue: "20" },
+                      givePct: { integerValue: "10" },
+                    },
+                  },
+                },
+                active: { booleanValue: true },
+                pausedUntil: { nullValue: null },
+                createdBy: { stringValue: "m-owner" },
+                lastSettledPeriod: { stringValue: curMonth },
+                createdAt: { timestampValue: "2026-01-01T00:00:00Z" },
+                updatedAt: { timestampValue: "2026-12-01T00:00:00Z" },
+              },
+            }),
+          );
+        }
+        if (url.includes(":commit")) {
+          commitBodies.push(JSON.parse(String(init?.body ?? "{}")));
+          return new Response(JSON.stringify({ commitTime: now.toISOString() }));
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    const res = await handleMoneyRequest(
+      new Request("http://localhost:3000/api/money/settle-allowances", {
+        method: "POST",
+        headers: { authorization: "Bearer tok", "content-type": "application/json" },
+        body: JSON.stringify({ familyId: "fam1" }),
+      }),
+      "/api/money/settle-allowances",
+    );
+    expect(res.status).toBe(200);
+    expect(commitBodies.length).toBe(1);
+    const updatedStart = commitBodies[0]?.writes?.[0]?.update?.fields?.["startPeriod"] as {
+      stringValue?: string;
+    };
+    expect(updatedStart?.stringValue).toBe(curMonth);
+  });
+
+  // Test 15: Rules, blueprint, and 4-language target-tracking disclaimer for savings goals
+  it("15. firestore.rules & firebase-blueprint enforce startPeriod/cap/real ISO week and savings goals are labeled target tracking in all 4 languages", () => {
+    const rules = readFileSync(resolve(process.cwd(), "firestore.rules"), "utf8");
+    expect(rules).toContain("function currentIsoYearWeek(ts)");
+    expect(rules).toContain("function isoWeekPeriodIndex(p)");
+    expect(rules).toContain("function periodDistance(frequency, fromPeriod, toPeriod)");
+    expect(rules).toContain("function isAllowedAllowanceSettlementPeriod(ruleData, period, ts)");
+    expect(rules).toContain("request.resource.data.startPeriod == currentPeriodForFrequency(");
+    expect(rules).toContain("periodDistance(freq, startP, period) < 8");
+    expect(rules).toContain("periodDistance(freq, lastP, period) <= 8");
+    expect(rules).not.toContain("function maxCurrentYearWeek");
+
+    const blueprint = JSON.parse(
+      readFileSync(resolve(process.cwd(), "firebase-blueprint.json"), "utf8"),
+    ) as {
+      entities: {
+        AllowanceRule: { required: string[]; properties: Record<string, unknown> };
+        SavingsGoal: { description: string };
+      };
+    };
+    expect(blueprint.entities.AllowanceRule.required).toContain("startPeriod");
+    expect(blueprint.entities.AllowanceRule.properties).toHaveProperty("startPeriod");
+    expect(blueprint.entities.SavingsGoal.description.toLowerCase()).toContain("target tracking");
+
+    for (const lang of ["az", "en", "ru", "tr"] as const) {
+      expect(languages[lang]["m5.goalTrackingNote"].trim().length).toBeGreaterThan(15);
+      expect(languages[lang]["m5.goalTrackingBadge"].trim().length).toBeGreaterThan(5);
+    }
+    expect(languages.en["m5.goalTrackingNote"].toLowerCase()).toContain(
+      "target tracking, not money",
+    );
+    expect(languages.en["m5.goalTrackingNote"].toLowerCase()).toContain(
+      "does not change bucket balances",
+    );
   });
 });

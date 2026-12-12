@@ -378,7 +378,7 @@ export function ChildMoneyScreen({
 
             {/* Savings Goals */}
             <section>
-              <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
                 <h3 className="text-base font-extrabold text-ink">{t("fin.goals")}</h3>
                 <Button
                   variant="soft"
@@ -390,6 +390,7 @@ export function ChildMoneyScreen({
                   {t("m5.addGoal")}
                 </Button>
               </div>
+              <p className="mb-3 text-xs text-muted-foreground">{t("m5.goalTrackingNote")}</p>
               {data.goals.length === 0 ? (
                 <p className="rounded-2xl bg-surface p-4 text-xs text-muted-foreground">
                   {t("m5.noGoals")}
@@ -1065,6 +1066,9 @@ function GoalEditorSheet({
   return (
     <MoneySheet title={editing ? t("m5.editGoal") : t("m5.addGoal")} onClose={onClose}>
       <div className="space-y-4">
+        <p className="rounded-2xl bg-surface px-3.5 py-2.5 text-xs text-muted-foreground">
+          {t("m5.goalTrackingNote")}
+        </p>
         <div>
           <label className="mb-1.5 block text-xs font-semibold text-muted-foreground">
             {t("m5.goalTitle")}

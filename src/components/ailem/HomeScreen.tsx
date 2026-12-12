@@ -1,14 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import {
-  Bell,
-  CalendarDays,
-  Gift,
-  MessageCircle,
-  Plus,
-  RefreshCw,
-  ShoppingBasket,
-} from "lucide-react";
+import { Bell, CalendarDays, Gift, MessageCircle, RefreshCw, ShoppingBasket } from "lucide-react";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
+import { MomentsSection } from "@/components/ailem/MomentsPreview";
 import { Avatar, Checkbox, SegmentedControl, Skeleton } from "@/components/ailem/primitives";
 import { useT } from "@/i18n";
 import { dayPart, type DayPart } from "@/lib/greeting";
@@ -16,14 +9,22 @@ import { cn } from "@/lib/utils";
 import * as sample from "@/lib/sampleData";
 import type { Scope, SampleItem } from "@/lib/sampleData";
 
-type SheetKind = "notifications" | "inbox" | "moments" | null;
+type SheetKind = "notifications" | "inbox" | null;
 const LOAD_MS = 900;
 const PULL_TRIGGER = 64;
 
 const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function HomeScreen({ onGoTo }: { onGoTo: (tab: "ai" | "calendar") => void }) {
+export function HomeScreen({
+  onGoTo,
+  onOpenInbox,
+  onOpenMessages,
+}: {
+  onGoTo: (tab: "ai" | "calendar") => void;
+  onOpenInbox?: () => void;
+  onOpenMessages?: () => void;
+}) {
   const { t } = useT();
   const [loading, setLoading] = useState(true);
   const [part, setPart] = useState<DayPart>("morning");
@@ -57,12 +58,7 @@ export function HomeScreen({ onGoTo }: { onGoTo: (tab: "ai" | "calendar") => voi
     }));
 
   const busy = loading || refreshing;
-  const sheetTitle =
-    sheet === "notifications"
-      ? t("home.notifications")
-      : sheet === "inbox"
-        ? t("home.inbox")
-        : t("home.moments");
+  const sheetTitle = sheet === "notifications" ? t("home.notifications") : t("home.inbox");
 
   return (
     <div
@@ -103,69 +99,62 @@ export function HomeScreen({ onGoTo }: { onGoTo: (tab: "ai" | "calendar") => voi
         )}
       </div>
 
-      {/* Greeting */}
-      <div className="flex items-center gap-3">
-        <Avatar initials={sample.currentUser.initials} tone={sample.currentUser.tone} size={44} />
-        <h1 className="min-w-0 flex-1 text-[22px] font-extrabold leading-tight tracking-[-0.03em] text-ink">
-          {t(`home.greeting.${part}`).replace("{name}", sample.currentUser.name)}
-        </h1>
-        <RoundDotButton
-          icon={Bell}
-          label={`${t("home.notifications")}, ${t("home.unread")}`}
-          onClick={() => setSheet("notifications")}
-        />
-        <RoundDotButton
-          icon={MessageCircle}
-          label={`${t("home.inbox")}, ${t("home.unread")}`}
-          onClick={() => setSheet("inbox")}
-        />
-      </div>
-      <p className="mt-3 inline-flex rounded-full bg-pastel-peach px-3 py-1 text-xs font-semibold text-ink">
-        {t("home.resetNote")}
-      </p>
-
       {busy ? (
-        <HomeSkeleton label={t("home.loading")} />
+        <>
+          <div className="flex items-center gap-3">
+            <Avatar
+              initials={sample.currentUser.initials}
+              tone={sample.currentUser.tone}
+              size={44}
+            />
+            <h1 className="min-w-0 flex-1 text-[22px] font-extrabold leading-tight tracking-[-0.03em] text-ink">
+              {t(`home.greeting.${part}`).replace("{name}", sample.currentUser.name)}
+            </h1>
+            <RoundDotButton
+              icon={Bell}
+              label={`${t("home.notifications")}, ${t("home.unread")}`}
+              onClick={() => (onOpenInbox ? onOpenInbox() : setSheet("notifications"))}
+            />
+            <RoundDotButton
+              icon={MessageCircle}
+              label={`${t("home.inbox")}, ${t("home.unread")}`}
+              onClick={() => (onOpenMessages ? onOpenMessages() : setSheet("inbox"))}
+            />
+          </div>
+          <p className="mt-3 inline-flex rounded-full bg-pastel-peach px-3 py-1 text-xs font-semibold text-ink">
+            {t("home.resetNote")}
+          </p>
+          <HomeSkeleton label={t("home.loading")} />
+        </>
       ) : (
         <>
-          {/* Moments */}
-          <Section title={t("home.moments")} className="mt-6">
-            <div className="no-scrollbar -mx-5 flex gap-4 overflow-x-auto px-5 pb-1">
-              <MomentBubble label={t("home.moments.yours")} onClick={() => setSheet("moments")}>
-                <span className="relative">
-                  <Avatar
-                    initials={sample.currentUser.initials}
-                    tone={sample.currentUser.tone}
-                    size={60}
-                  />
-                  <span className="absolute -bottom-0.5 -right-0.5 inline-flex size-6 items-center justify-center rounded-full bg-forest text-white ring-2 ring-white">
-                    <Plus className="size-3.5" strokeWidth={2.5} aria-hidden />
-                  </span>
-                </span>
-              </MomentBubble>
-              {sample.moments.map((m) => {
-                const p = sample.personById(m.personId);
-                if (!p) return null;
-                return (
-                  <MomentBubble
-                    key={m.personId}
-                    label={p.name}
-                    srExtra={t(m.isNew ? "home.moments.new" : "home.moments.viewed")}
-                    onClick={() => setSheet("moments")}
-                  >
-                    <span
-                      className={cn(
-                        "rounded-full p-[3px]",
-                        m.isNew ? "bg-accent" : "bg-surface-strong",
-                      )}
-                    >
-                      <Avatar initials={p.initials} tone={p.tone} size={56} />
-                    </span>
-                  </MomentBubble>
-                );
-              })}
-            </div>
-          </Section>
+          {/* Greeting, notifications & messages at top */}
+          <div className="flex items-center gap-3">
+            <Avatar
+              initials={sample.currentUser.initials}
+              tone={sample.currentUser.tone}
+              size={44}
+            />
+            <h1 className="min-w-0 flex-1 text-[22px] font-extrabold leading-tight tracking-[-0.03em] text-ink">
+              {t(`home.greeting.${part}`).replace("{name}", sample.currentUser.name)}
+            </h1>
+            <RoundDotButton
+              icon={Bell}
+              label={`${t("home.notifications")}, ${t("home.unread")}`}
+              onClick={() => (onOpenInbox ? onOpenInbox() : setSheet("notifications"))}
+            />
+            <RoundDotButton
+              icon={MessageCircle}
+              label={`${t("home.inbox")}, ${t("home.unread")}`}
+              onClick={() => (onOpenMessages ? onOpenMessages() : setSheet("inbox"))}
+            />
+          </div>
+          <p className="mt-3 inline-flex rounded-full bg-pastel-peach px-3 py-1 text-xs font-semibold text-ink">
+            {t("home.resetNote")}
+          </p>
+
+          {/* Moments under greeting */}
+          <MomentsSection viewerPersonId={sample.currentUser.id} className="mt-5" />
 
           {/* AI suggestions */}
           <div className="mt-5 flex flex-wrap gap-2">
@@ -281,18 +270,12 @@ export function HomeScreen({ onGoTo }: { onGoTo: (tab: "ai" | "calendar") => voi
           <span className="inline-flex size-16 items-center justify-center rounded-full bg-mint text-forest">
             {sheet === "inbox" ? (
               <MessageCircle className="size-7" strokeWidth={1.6} aria-hidden />
-            ) : sheet === "notifications" ? (
-              <Bell className="size-7" strokeWidth={1.6} aria-hidden />
             ) : (
-              <Plus className="size-7" strokeWidth={1.6} aria-hidden />
+              <Bell className="size-7" strokeWidth={1.6} aria-hidden />
             )}
           </span>
           <p className="mt-4 text-[17px] font-bold text-ink">
-            {sheet === "inbox"
-              ? t("home.inbox.empty")
-              : sheet === "notifications"
-                ? t("home.notifications.empty")
-                : t("home.moments.sheetBody")}
+            {sheet === "inbox" ? t("home.inbox.empty") : t("home.notifications.empty")}
           </p>
           <p className="mt-3 inline-flex rounded-full bg-pastel-peach px-3 py-1 text-xs font-semibold text-ink">
             {t("home.sheetNote")}
@@ -405,29 +388,6 @@ function RoundDotButton({
         className="absolute right-2.5 top-2.5 size-2 rounded-full bg-accent ring-2 ring-white"
         aria-hidden
       />
-    </button>
-  );
-}
-
-function MomentBubble({
-  label,
-  srExtra,
-  onClick,
-  children,
-}: {
-  label: string;
-  srExtra?: string;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className="pressable flex w-[72px] shrink-0 flex-col items-center gap-1.5"
-    >
-      {children}
-      <span className="w-full truncate text-center text-xs font-semibold text-ink">{label}</span>
-      {srExtra && <span className="sr-only">{srExtra}</span>}
     </button>
   );
 }

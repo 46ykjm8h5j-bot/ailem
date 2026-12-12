@@ -440,7 +440,13 @@ export function AdultMoneyScreen({ account }: { account: AccountData }) {
               {/* 5. Child Savings Goals */}
               {childGoals.length > 0 && (
                 <section>
-                  <h2 className="mb-3 text-base font-extrabold text-ink">{t("fin.goals")}</h2>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <h2 className="text-base font-extrabold text-ink">{t("fin.goals")}</h2>
+                    <span className="rounded-full bg-surface px-2.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                      {t("m5.goalTrackingBadge")}
+                    </span>
+                  </div>
+                  <p className="mb-3 text-xs text-muted-foreground">{t("m5.goalTrackingNote")}</p>
                   <div className="space-y-2.5">
                     {childGoals.map((goal) => (
                       <div
@@ -932,6 +938,7 @@ function AllowanceRuleSheet({
     const res = await saveAllowanceRuleClient({
       familyId,
       ruleId: editing?.id,
+      existingRule: editing,
       childMemberId,
       createdBy: actorMemberId,
       amountMinor: Number(parsed),

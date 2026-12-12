@@ -6,6 +6,7 @@ import { useT } from "@/i18n";
 import type { Dict } from "@/i18n/en";
 import { distanceM } from "./geo";
 import { reverseGeocode } from "./geocoding.functions";
+import { readHistory } from "./history.functions";
 import { HistorySheet } from "./HistorySheet";
 import { PlacesSheet } from "./PlacesSheet";
 import { readMap, setSharing } from "./location.functions";
@@ -15,7 +16,7 @@ import { FullScreenMapView } from "./FullScreenMapView";
 import type { MapMemberView } from "./mapHelpers";
 import { PingMuteSection } from "./PingUI";
 import { useFamilyPings, type FamilyPingsController } from "./useFamilyPings";
-import type { SosEvent } from "@/features/safety/types";
+import type { SafetyAlert, SosEvent } from "@/features/safety/types";
 
 type SharingInput = {
   state: "off" | "sharing" | "paused";
@@ -46,6 +47,7 @@ export function RealMap({
   onOpenCheckIn,
   onOpenAlerts,
   unreadAlertsCount = 0,
+  alerts = [],
   focusTarget = null,
 }: {
   active: boolean;
@@ -60,6 +62,7 @@ export function RealMap({
   onOpenCheckIn?: (() => void) | undefined;
   onOpenAlerts?: (() => void) | undefined;
   unreadAlertsCount?: number | undefined;
+  alerts?: readonly SafetyAlert[] | undefined;
   focusTarget?: { lat: number; lng: number; memberId?: string; nonce: number } | null | undefined;
 }) {
   const { t } = useT();
@@ -77,6 +80,7 @@ export function RealMap({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [placesOpen, setPlacesOpen] = useState(false);
   const [historyMemberId, setHistoryMemberId] = useState<string | null>(null);
+  const [trailMemberId, setTrailMemberId] = useState<string | null>(null);
   const [myBattery, setMyBattery] = useState<{ level: number; charging: boolean } | null>(null);
   const [mySpeedMps, setMySpeedMps] = useState<number | null>(null);
   const prevMyFixRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
@@ -97,6 +101,13 @@ export function RealMap({
     enabled: !externalPings && Boolean(familyId && data?.meId),
   });
   const pings = externalPings ?? internalPings;
+
+  const trailQuery = useQuery({
+    queryKey: ["location", userId, "trail", trailMemberId],
+    queryFn: () => readHistory({ memberId: trailMemberId!, days: 7, offset: 0 }),
+    enabled: Boolean(active && trailMemberId && permitted),
+    staleTime: 30000,
+  });
 
   useEffect(() => {
     onSpeedChange?.(mySpeedMps);
@@ -223,6 +234,8 @@ export function RealMap({
         settings={data?.settings ?? null}
         members={membersWithClientExtras}
         places={data?.places ?? []}
+        trips={trailQuery.data?.ok ? trailQuery.data.trips : undefined}
+        todayAlerts={alerts}
         permissionDenied={geo.denied}
         resolveAddress={resolveAddress}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -231,6 +244,10 @@ export function RealMap({
         onStartSharing={() => {
           setConfirm(true);
           setSettingsOpen(true);
+        }}
+        onPauseSharing={(preset) => (preset === "1h" ? pause(3600000) : untilMorning())}
+        onTrailToggle={(enabled, memberId) => {
+          setTrailMemberId(enabled ? memberId : null);
         }}
         onRetryPermission={() => {
           void qc.invalidateQueries({ queryKey: ["location", userId] });

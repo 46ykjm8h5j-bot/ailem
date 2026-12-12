@@ -242,13 +242,135 @@ export function parseMonthPeriod(period: string): { year: number; month: number 
   if (!m) return null;
   const year = Number(m[1]);
   const month = Number(m[2]);
-  if (month < 1 || month > 12) return null;
+  if (year < 1970 || month < 1 || month > 12) return null;
   return { year, month };
 }
 
 /**
+ * Exact Gregorian Dec 31 weekday (0=Sun, 1=Mon, ..., 6=Sat),
+ * mirroring `dec31Weekday(y)` in `firestore.rules`.
+ */
+export function dec31Weekday(year: number): number {
+  return (year + Math.trunc(year / 4) - Math.trunc(year / 100) + Math.trunc(year / 400)) % 7;
+}
+
+/** Exact ISO-8601 week count in `year` (52 or 53), mirroring `isoWeeksInYear(y)` in `firestore.rules`. */
+export function isoWeeksInYear(year: number): number {
+  return dec31Weekday(year) === 4 || dec31Weekday(year - 1) === 3 ? 53 : 52;
+}
+
+/** Returns current period (`YYYY-MM` or `YYYY-Www`) in UTC matching `currentPeriodForFrequency` in `firestore.rules`. */
+export function currentPeriodForFrequency(frequency: AllowanceFrequency, d: Date): string {
+  return frequency === "monthly" ? formatMonthPeriod(d) : formatIsoWeekPeriod(d);
+}
+
+export function isValidMonthPeriod(period: string): boolean {
+  if (period.length !== 7 || !/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(period)) return false;
+  return Number(period.slice(0, 4)) >= 1970;
+}
+
+export function isValidIsoWeekPeriod(period: string): boolean {
+  if (period.length !== 8 || !/^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$/.test(period)) return false;
+  const y = Number(period.slice(0, 4));
+  const w = Number(period.slice(6, 8));
+  return y >= 1970 && w >= 1 && w <= isoWeeksInYear(y);
+}
+
+export function isValidPeriodForFrequency(frequency: AllowanceFrequency, period: string): boolean {
+  return frequency === "monthly" ? isValidMonthPeriod(period) : isValidIsoWeekPeriod(period);
+}
+
+export function monthPeriodIndex(period: string): number {
+  const y = Number(period.slice(0, 4));
+  const m = Number(period.slice(5, 7));
+  return y * 12 + (m - 1);
+}
+
+/**
+ * Exact monotonic integer ISO week index matching `isoWeekPeriodIndex(p)` in `firestore.rules`.
+ * Consecutive ISO weeks always differ by exactly 1 across 52-week and 53-week years.
+ */
+export function isoWeekPeriodIndex(period: string): number {
+  const y = Number(period.slice(0, 4));
+  const w = Number(period.slice(6, 8));
+  const daysBefore =
+    365 * (y - 1) + Math.trunc((y - 1) / 4) - Math.trunc((y - 1) / 100) + Math.trunc((y - 1) / 400);
+  const jan4Dow0 = (dec31Weekday(y - 1) + 4) % 7;
+  const jan4IsoDow = jan4Dow0 === 0 ? 7 : jan4Dow0;
+  return Math.trunc((daysBefore + 4 - jan4IsoDow) / 7) + (w - 1);
+}
+
+export function periodDistance(
+  frequency: AllowanceFrequency,
+  fromPeriod: string,
+  toPeriod: string,
+): number {
+  return frequency === "monthly"
+    ? monthPeriodIndex(toPeriod) - monthPeriodIndex(fromPeriod)
+    : isoWeekPeriodIndex(toPeriod) - isoWeekPeriodIndex(fromPeriod);
+}
+
+/**
+ * Resolves the lower-bound startPeriod for a rule, including legacy rules that predate `startPeriod`:
+ * stored `startPeriod` if valid, else `lastSettledPeriod` if valid, else creation period.
+ */
+export function effectiveRuleStartPeriod(
+  rule: {
+    frequency: AllowanceFrequency;
+    startPeriod?: string | null;
+    lastSettledPeriod: string | null;
+    createdAt: string;
+  },
+  fallbackDate: Date = new Date(),
+): string {
+  if (rule.startPeriod && isValidPeriodForFrequency(rule.frequency, rule.startPeriod)) {
+    return rule.startPeriod;
+  }
+  if (rule.lastSettledPeriod && isValidPeriodForFrequency(rule.frequency, rule.lastSettledPeriod)) {
+    return rule.lastSettledPeriod;
+  }
+  const created = rule.createdAt ? new Date(rule.createdAt) : fallbackDate;
+  const validCreated = Number.isNaN(created.getTime()) ? fallbackDate : created;
+  return currentPeriodForFrequency(rule.frequency, validCreated);
+}
+
+/**
+ * Mirrors `isAllowedAllowanceSettlementPeriod` in `firestore.rules`:
+ * - valid format & calendar week/month
+ * - period <= currentPeriodForFrequency(frequency, now) (no early collection)
+ * - period >= effectiveStartPeriod
+ * - if lastSettledPeriod != null: period > lastSettledPeriod and within 8 periods
+ * - if lastSettledPeriod == null: distance from startPeriod in [0, 7] (max 8 periods)
+ */
+export function isAllowedAllowanceSettlementPeriod(
+  rule: {
+    frequency: AllowanceFrequency;
+    startPeriod?: string | null;
+    lastSettledPeriod: string | null;
+    createdAt: string;
+  },
+  period: string,
+  now: Date,
+  maxPeriods = MAX_MISSED_ALLOWANCE_PERIODS,
+): boolean {
+  if (!isValidPeriodForFrequency(rule.frequency, period)) return false;
+  const currentPeriod = currentPeriodForFrequency(rule.frequency, now);
+  if (period > currentPeriod) return false;
+  const startP = effectiveRuleStartPeriod(rule, now);
+  if (period < startP) return false;
+  if (rule.lastSettledPeriod !== null) {
+    if (!isValidPeriodForFrequency(rule.frequency, rule.lastSettledPeriod)) return false;
+    if (period <= rule.lastSettledPeriod) return false;
+    const dist = periodDistance(rule.frequency, rule.lastSettledPeriod, period);
+    return dist >= 1 && dist <= maxPeriods;
+  }
+  const dist = periodDistance(rule.frequency, startP, period);
+  return dist >= 0 && dist < maxPeriods;
+}
+
+/**
  * Computes all due, unsettled period keys for an allowance rule up to `now`,
- * capped at `maxPeriods` (default 8).
+ * bounded below by `startPeriod` (or migrated equivalent) and capped at `maxPeriods` (default 8).
  */
 export function computeDueAllowancePeriods(
   rule: Pick<
@@ -260,7 +382,7 @@ export function computeDueAllowancePeriods(
     | "pausedUntil"
     | "lastSettledPeriod"
     | "createdAt"
-  >,
+  > & { startPeriod?: string | null },
   now: Date,
   maxPeriods = MAX_MISSED_ALLOWANCE_PERIODS,
 ): string[] {
@@ -271,6 +393,8 @@ export function computeDueAllowancePeriods(
   }
 
   const nowDayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const startP = effectiveRuleStartPeriod(rule, now);
+  const currentP = currentPeriodForFrequency(rule.frequency, now);
   const due: string[] = [];
 
   if (rule.frequency === "weekly") {
@@ -282,35 +406,34 @@ export function computeDueAllowancePeriods(
       if (!prevMon) return [];
       cursorMonday = new Date(prevMon.getTime() + 7 * 86_400_000);
     } else {
+      const startMon = startOfIsoWeekPeriod(startP);
+      if (!startMon) return [];
       const created = rule.createdAt ? new Date(rule.createdAt) : now;
       const validCreated = Number.isNaN(created.getTime()) ? now : created;
-      const createdDow = utcIsoDayOfWeek(validCreated);
-      const createdMon = new Date(
-        Date.UTC(
-          validCreated.getUTCFullYear(),
-          validCreated.getUTCMonth(),
-          validCreated.getUTCDate() - (createdDow - 1),
-        ),
-      );
-      const createdDueDay = new Date(createdMon.getTime() + (targetDow - 1) * 86_400_000);
+      const createdPeriod = formatIsoWeekPeriod(validCreated);
+      const createdDueDay = new Date(startMon.getTime() + (targetDow - 1) * 86_400_000);
       const createdDayMs = Date.UTC(
         validCreated.getUTCFullYear(),
         validCreated.getUTCMonth(),
         validCreated.getUTCDate(),
       );
       cursorMonday =
-        createdDueDay.getTime() >= createdDayMs
-          ? createdMon
-          : new Date(createdMon.getTime() + 7 * 86_400_000);
+        createdPeriod === startP && createdDueDay.getTime() < createdDayMs
+          ? new Date(startMon.getTime() + 7 * 86_400_000)
+          : startMon;
     }
 
-    // Walk forward through all due weeks; keep the most recent up to maxPeriods if more than cap
     const allDue: string[] = [];
-    for (let guard = 0; guard < 260; guard += 1) {
+    for (let guard = 0; guard < 260 && allDue.length < maxPeriods; guard += 1) {
       const dueDateMs = cursorMonday.getTime() + (targetDow - 1) * 86_400_000;
       if (dueDateMs > nowDayMs) break;
       const period = formatIsoWeekPeriod(cursorMonday);
-      if (!rule.lastSettledPeriod || period > rule.lastSettledPeriod) {
+      if (period > currentP) break;
+      if (
+        period >= startP &&
+        (!rule.lastSettledPeriod || period > rule.lastSettledPeriod) &&
+        isAllowedAllowanceSettlementPeriod(rule, period, now, maxPeriods)
+      ) {
         allDue.push(period);
       }
       cursorMonday = new Date(cursorMonday.getTime() + 7 * 86_400_000);
@@ -333,10 +456,13 @@ export function computeDueAllowancePeriods(
       year += 1;
     }
   } else {
+    const parsedStart = parseMonthPeriod(startP);
+    if (!parsedStart) return [];
+    year = parsedStart.year;
+    month = parsedStart.month;
     const created = rule.createdAt ? new Date(rule.createdAt) : now;
     const validCreated = Number.isNaN(created.getTime()) ? now : created;
-    year = validCreated.getUTCFullYear();
-    month = validCreated.getUTCMonth() + 1;
+    const createdPeriod = formatMonthPeriod(validCreated);
     const clampedDay = Math.min(targetDay, daysInUtcMonth(year, month));
     const createdDayMs = Date.UTC(
       validCreated.getUTCFullYear(),
@@ -344,7 +470,7 @@ export function computeDueAllowancePeriods(
       validCreated.getUTCDate(),
     );
     const firstDueMs = Date.UTC(year, month - 1, clampedDay);
-    if (firstDueMs < createdDayMs) {
+    if (createdPeriod === startP && firstDueMs < createdDayMs) {
       month += 1;
       if (month > 12) {
         month = 1;
@@ -358,7 +484,12 @@ export function computeDueAllowancePeriods(
     const dueMs = Date.UTC(year, month - 1, clampedDay);
     if (dueMs > nowDayMs) break;
     const period = `${year}-${pad2(month)}`;
-    if (!rule.lastSettledPeriod || period > rule.lastSettledPeriod) {
+    if (period > currentP) break;
+    if (
+      period >= startP &&
+      (!rule.lastSettledPeriod || period > rule.lastSettledPeriod) &&
+      isAllowedAllowanceSettlementPeriod(rule, period, now, maxPeriods)
+    ) {
       due.push(period);
     }
     month += 1;

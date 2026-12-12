@@ -62,6 +62,8 @@
   --color-pastel-blue: var(--pastel-blue);
   --color-pastel-lavender: var(--pastel-lavender);
   --color-pastel-peach: var(--pastel-peach);
+  --color-pastel-rose: var(--pastel-rose);
+  --color-rose-ink: var(--rose-ink);
   --color-white: var(--white);
   --color-hairline: var(--hairline);
   --font-sans: "Manrope", "Inter", system-ui, sans-serif;
@@ -110,6 +112,8 @@
   --pastel-blue: #e8f0fa;
   --pastel-lavender: #eee9f8;
   --pastel-peach: #fbebdd;
+  --pastel-rose: #fde7ec;
+  --rose-ink: #9d2948;
   --white: #ffffff;
   --hairline: color-mix(in oklab, var(--text) 8%, transparent);
   --danger: #c2493d;
@@ -447,6 +451,28 @@
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+@keyframes moment-float {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.75);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-90px) scale(0.95);
+  }
+}
+.moment-float {
+  animation: moment-float 900ms var(--ease-out) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .moment-float {
+    animation: none;
   }
 }
 .refresh-spin {
@@ -884,6 +910,11 @@
   border: 1px solid color-mix(in oklab, var(--text) 8%, transparent);
   box-shadow: var(--shadow-float);
 }
+.map-float-pill-active {
+  background: var(--forest);
+  color: var(--white);
+  border-color: var(--forest);
+}
 .map-float-card {
   background: color-mix(in oklab, var(--card) 94%, transparent);
   backdrop-filter: blur(14px);
@@ -903,6 +934,10 @@
   padding: 0;
   cursor: pointer;
   touch-action: manipulation;
+  transition: opacity var(--dur-regular) ease;
+}
+.map-marker-dimmed {
+  opacity: 0.42;
 }
 .map-marker-btn:focus-visible .map-marker-avatar {
   outline: 2px solid var(--accent);
@@ -918,18 +953,86 @@
 .map-marker-selected .map-marker-shell {
   transform: scale(1.12);
 }
+.map-marker-glow {
+  position: absolute;
+  inset: -9px;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 0;
+}
+.map-marker-live .map-marker-glow {
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--accent) 34%, transparent) 0%,
+    transparent 72%
+  );
+}
+.map-marker-stale .map-marker-glow,
+.map-marker-old .map-marker-glow {
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--muted) 22%, transparent) 0%,
+    transparent 72%
+  );
+}
+.map-marker-paused .map-marker-glow {
+  border: 1.5px dashed color-mix(in oklab, var(--muted) 55%, transparent);
+  inset: -6px;
+}
+@keyframes map-marker-pulse {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+.map-marker-fresh .map-marker-glow::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 9999px;
+  border: 2px solid var(--accent);
+  animation: map-marker-pulse 1100ms var(--ease-out) 1;
+}
+.map-marker-beam {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 66px;
+  height: 66px;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 0;
+  transform-origin: center;
+  background: conic-gradient(
+    from -28deg at 50% 50%,
+    color-mix(in oklab, var(--forest) 32%, transparent) 0deg,
+    color-mix(in oklab, var(--accent) 26%, transparent) 56deg,
+    transparent 58deg,
+    transparent 360deg
+  );
+  -webkit-mask-image: radial-gradient(circle, transparent 18px, black 22px, transparent 34px);
+  mask-image: radial-gradient(circle, transparent 18px, black 22px, transparent 34px);
+}
 .map-marker-avatar {
+  position: relative;
+  z-index: 2;
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   border-radius: 9999px;
   font-size: 13px;
   font-weight: 800;
   background: var(--mint-btn);
   color: var(--forest);
-  border: 3px solid var(--forest);
-  box-shadow: var(--shadow-float);
+  border: 3px solid var(--white);
+  box-shadow:
+    0 0 0 2px var(--forest),
+    var(--shadow-float);
   overflow: hidden;
 }
 .map-marker-photo {
@@ -940,48 +1043,87 @@
 .map-marker-me .map-marker-avatar {
   background: var(--forest);
   color: var(--white);
+  border: 3px solid var(--white);
   box-shadow:
-    0 0 0 3px var(--card),
-    0 0 0 5px var(--accent),
+    0 0 0 2.5px var(--accent),
     var(--shadow-float);
 }
 .map-marker-stale .map-marker-avatar,
 .map-marker-old .map-marker-avatar {
   background: var(--surface-strong);
   color: var(--muted);
-  border-color: color-mix(in oklab, var(--muted) 65%, transparent);
-  opacity: 0.85;
+  box-shadow:
+    0 0 0 1.5px color-mix(in oklab, var(--muted) 55%, transparent),
+    var(--shadow-soft);
+  opacity: 0.88;
 }
 .map-marker-paused .map-marker-avatar {
   background: var(--surface);
   color: var(--muted);
-  border: 2.5px dashed var(--muted);
-  opacity: 0.9;
+  border: 3px solid var(--white);
+  box-shadow:
+    0 0 0 2px var(--muted),
+    var(--shadow-soft);
+  opacity: 0.92;
 }
 .map-marker-off .map-marker-avatar {
   background: var(--surface-strong);
   color: var(--muted);
-  border: 0;
+  box-shadow: var(--shadow-soft);
+}
+.map-marker-pointer {
+  position: relative;
+  z-index: 1;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  transform: rotate(45deg);
+  border-radius: 2px;
+  background: var(--white);
+  box-shadow: 0 2px 5px color-mix(in oklab, var(--text) 18%, transparent);
 }
 .map-marker-moving {
   position: absolute;
-  top: -4px;
-  right: -4px;
+  z-index: 4;
+  top: -5px;
+  right: -14px;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 9px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  background: var(--forest);
+  color: var(--white);
+  border: 2px solid var(--white);
+  box-shadow: var(--shadow-soft);
+}
+.map-marker-corner-emoji {
+  position: absolute;
+  z-index: 4;
+  top: -5px;
+  left: -6px;
   width: 20px;
   height: 20px;
   border-radius: 9999px;
   display: grid;
   place-items: center;
-  background: var(--forest);
-  color: var(--white);
-  border: 2px solid var(--card);
+  font-size: 11px;
+  line-height: 1;
+  background: var(--card);
+  border: 1.5px solid var(--white);
   box-shadow: var(--shadow-soft);
 }
 .map-marker-battery {
   position: absolute;
-  bottom: -10px;
-  left: 50%;
-  transform: translateX(-50%);
+  z-index: 4;
+  bottom: -4px;
+  left: -10px;
   display: inline-flex;
   align-items: center;
   gap: 1px;
@@ -999,17 +1141,22 @@
 }
 .map-marker-battery-low {
   color: var(--danger);
+  border-color: color-mix(in oklab, var(--danger) 40%, transparent);
 }
 .map-marker-tag {
-  margin-top: 11px;
+  margin-top: 2px;
   padding: 2px 7px;
   border-radius: 9999px;
   font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
-  background: color-mix(in oklab, var(--card) 92%, transparent);
+  background: color-mix(in oklab, var(--card) 94%, transparent);
   color: var(--muted);
   box-shadow: var(--shadow-soft);
+}
+.map-marker-you-tag {
+  color: var(--forest);
+  background: color-mix(in oklab, var(--mint-btn) 94%, var(--white));
 }
 .map-cluster-btn {
   display: grid;
@@ -1022,7 +1169,7 @@
   font-variant-numeric: tabular-nums;
   background: var(--forest);
   color: var(--white);
-  border: 3px solid var(--card);
+  border: 3px solid var(--white);
   box-shadow: var(--shadow-float);
   cursor: pointer;
   touch-action: manipulation;
@@ -1058,47 +1205,479 @@
 .maplibregl-ctrl-bottom-left,
 .maplibregl-ctrl-bottom-right {
   bottom: calc(36.5% + 0.5rem) !important;
+  z-index: 22;
 }
 body:has(#panel-map[data-active="true"]) .demo-exit-bar {
   left: 0.875rem;
+  --tw-translate-x: 0px;
   transform: none;
-  translate: none;
-  top: calc(max(0.75rem, env(safe-area-inset-top)) + 3.5rem);
+  translate: 0 0;
+  top: calc(max(0.75rem, env(safe-area-inset-top)) + 3.75rem);
 }
 
-/* Family Pings: short 1-second winter snowball burst (respects prefers-reduced-motion) */
-@keyframes snowball-fall {
+/* PingBurst: full-map celebratory / expressive overlays (~2s max, CSS transforms, reduced-motion safe) */
+@keyframes ping-hero-pop {
   0% {
     opacity: 0;
-    transform: translateY(-20px) scale(0.7) rotate(0deg);
+    transform: translate(-50%, -44%) scale(0.45);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+  28% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -54%) scale(0.92);
+  }
+}
+@keyframes ping-hero-reduced {
+  0% {
+    opacity: 0;
+  }
+  15%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes ping-rise-sway {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 20vh, 0) scale(0.6) rotate(0deg);
+  }
+  16% {
+    opacity: 0.95;
+  }
+  50% {
+    transform: translate3d(var(--bdrift, 22px), -26vh, 0) scale(1.06) rotate(var(--brot, 12deg));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--bdrift, 22px) * -0.8), -66vh, 0) scale(0.9)
+      rotate(calc(var(--brot, 12deg) * -1));
+  }
+}
+@keyframes ping-walk-across {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18vw, 0, 0) scale(0.85) rotate(-5deg);
+  }
+  14% {
+    opacity: 1;
+  }
+  45% {
+    transform: translate3d(28vw, -10px, 0) scale(1) rotate(5deg);
+  }
+  75% {
+    opacity: 1;
+    transform: translate3d(68vw, 4px, 0) scale(1) rotate(-4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(105vw, -6px, 0) scale(0.9) rotate(4deg);
+  }
+}
+@keyframes ping-arc-throw {
+  0% {
+    opacity: 0;
+    transform: translate3d(-16vw, 18vh, 0) scale(0.65) rotate(0deg);
+  }
+  18% {
+    opacity: 1;
+  }
+  50% {
+    transform: translate3d(38vw, -22vh, 0) scale(1.12) rotate(140deg);
+  }
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(92vw, 14vh, 0) scale(0.85) rotate(280deg);
+  }
+}
+@keyframes ping-ring-pulse {
+  0% {
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  75% {
+    opacity: 0.25;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.4);
+  }
+}
+@keyframes ping-pop-sparkle {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.3) rotate(0deg);
+  }
+  24% {
+    opacity: 1;
+    transform: translate3d(calc(var(--bdrift, 40px) * 0.6), calc(var(--by-offset, -40px) * 0.6), 0)
+      scale(1.1) rotate(var(--brot, 25deg));
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--bdrift, 64px), var(--by-offset, -64px), 0) scale(0.75)
+      rotate(calc(var(--brot, 25deg) * 2));
+  }
+}
+@keyframes ping-rain-down {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -14vh, 0) scale(0.7) rotate(0deg);
+  }
+  18% {
+    opacity: 0.98;
+  }
+  82% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--bdrift, 18px), 68vh, 0) scale(1.02) rotate(var(--brot, 95deg));
+  }
+}
+@keyframes ping-wave-spot {
+  0% {
+    opacity: 0;
+    transform: scale(0.55) rotate(-14deg);
   }
   20% {
-    opacity: 0.95;
+    opacity: 1;
+    transform: scale(1.06) rotate(14deg);
+  }
+  40% {
+    transform: scale(1) rotate(-12deg);
+  }
+  60% {
+    transform: scale(1.04) rotate(12deg);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(1) rotate(-6deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.85) rotate(0deg);
+  }
+}
+@keyframes ping-burst-up {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12vh, 0) scale(0.4) rotate(0deg);
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(calc(var(--bdrift, 28px) * 0.7), -28vh, 0) scale(1.1)
+      rotate(var(--brot, 24deg));
   }
   80% {
     opacity: 0.9;
   }
   100% {
     opacity: 0;
-    transform: translateY(180px) scale(1.05) rotate(120deg);
+    transform: translate3d(var(--bdrift, 40px), -48vh, 0) scale(0.85)
+      rotate(calc(var(--brot, 24deg) * 1.8));
   }
 }
-.snowball-flake {
-  position: absolute;
-  top: max(4rem, env(safe-area-inset-top));
-  color: var(--forest);
-  background: color-mix(in oklab, var(--pastel-blue) 88%, var(--white));
-  border: 1px solid color-mix(in oklab, var(--forest) 20%, transparent);
-  border-radius: 9999px;
-  padding: 6px;
-  box-shadow: var(--shadow-soft);
-  animation: snowball-fall 950ms var(--ease-out) both;
+
+@keyframes ping-drive-across {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18vw, 0, 0) scale(0.9);
+  }
+  15% {
+    opacity: 1;
+  }
+  50% {
+    transform: translate3d(36vw, -4px, 0) scale(1.05);
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(108vw, -2px, 0) scale(0.9);
+  }
 }
+@keyframes ping-float-up {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18vh, 0) scale(0.7) rotate(0deg);
+  }
+  20% {
+    opacity: 0.95;
+    transform: translate3d(calc(var(--bdrift, 18px) * 0.5), 4vh, 0) scale(1.05) rotate(-6deg);
+  }
+  60% {
+    opacity: 0.95;
+    transform: translate3d(calc(var(--bdrift, 18px) * -0.5), -22vh, 0) scale(1) rotate(6deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--bdrift, 22px), -54vh, 0) scale(0.85) rotate(-4deg);
+  }
+}
+@keyframes ping-spin-luck {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8vh, 0) scale(0.4) rotate(0deg);
+  }
+  25% {
+    opacity: 1;
+    transform: translate3d(calc(var(--bdrift, 30px) * 0.5), -14vh, 0) scale(1.1) rotate(180deg);
+  }
+  80% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--bdrift, 45px), -38vh, 0) scale(0.8) rotate(360deg);
+  }
+}
+@keyframes ping-swing-eta {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) rotate(-22deg);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1.05) rotate(20deg);
+  }
+  45% {
+    transform: scale(1) rotate(-16deg);
+  }
+  70% {
+    transform: scale(1.02) rotate(12deg);
+  }
+  85% {
+    opacity: 1;
+    transform: scale(1) rotate(-6deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.85) rotate(0deg);
+  }
+}
+
+.ping-burst-hero {
+  position: fixed;
+  left: 50%;
+  top: 44%;
+  z-index: 71;
+  line-height: 1;
+  filter: drop-shadow(0 12px 28px color-mix(in oklab, var(--text) 24%, transparent));
+  animation: ping-hero-pop 1900ms var(--ease-out) both;
+}
+.ping-burst-hero-reduced {
+  position: fixed;
+  left: 50%;
+  top: 44%;
+  transform: translate(-50%, -50%);
+  z-index: 71;
+  line-height: 1;
+  filter: drop-shadow(0 8px 20px color-mix(in oklab, var(--text) 18%, transparent));
+  animation: ping-hero-reduced 1200ms ease both;
+}
+.ping-burst-ring {
+  position: fixed;
+  left: 50%;
+  top: 44%;
+  width: 112px;
+  height: 112px;
+  border-radius: 9999px;
+  border: 3px solid color-mix(in oklab, var(--forest) 50%, transparent);
+  background: color-mix(in oklab, var(--mint-btn) 22%, transparent);
+  animation: ping-ring-pulse 1500ms var(--ease-out) both;
+}
+.ping-burst-particle {
+  position: fixed;
+  line-height: 1;
+  filter: drop-shadow(0 6px 14px color-mix(in oklab, var(--text) 16%, transparent));
+  will-change: transform, opacity;
+}
+.ping-anim-rise {
+  animation: ping-rise-sway var(--bdur, 1800ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+.ping-anim-walk {
+  animation: ping-walk-across var(--bdur, 1850ms) linear var(--bdelay, 0ms) both;
+}
+.ping-anim-arc {
+  animation: ping-arc-throw var(--bdur, 1750ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+.ping-anim-pop {
+  animation: ping-pop-sparkle var(--bdur, 1650ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+.ping-anim-rain {
+  animation: ping-rain-down var(--bdur, 1800ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+.ping-anim-wave {
+  animation: ping-wave-spot var(--bdur, 1700ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+.ping-anim-burst {
+  animation: ping-burst-up var(--bdur, 1850ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+.ping-anim-drive {
+  animation: ping-drive-across var(--bdur, 1850ms) linear var(--bdelay, 0ms) both;
+}
+.ping-anim-float {
+  animation: ping-float-up var(--bdur, 1800ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+.ping-anim-spin {
+  animation: ping-spin-luck var(--bdur, 1800ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+.ping-anim-swing {
+  animation: ping-swing-eta var(--bdur, 1750ms) var(--ease-out) var(--bdelay, 0ms) both;
+}
+
+/* AILEM Sticker Base & Polish */
+.ailem-sticker {
+  display: inline-block;
+  user-select: none;
+  pointer-events: none;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.18));
+  transition: transform 0.22s var(--ease-spring);
+}
+
+.ping-burst-particle .ailem-sticker,
+.ping-burst-hero .ailem-sticker {
+  will-change: transform;
+}
+
+/* Quick ping pills with soft pastel fill, slight tilt, spring pop */
+.quick-ping-pill {
+  transition:
+    transform 0.18s var(--ease-spring),
+    box-shadow 0.18s ease;
+}
+.quick-ping-pill .ailem-sticker {
+  transform: rotate(-3deg);
+  transition: transform 0.22s var(--ease-spring);
+}
+.quick-ping-pill:hover .ailem-sticker {
+  transform: rotate(4deg) scale(1.08);
+}
+.quick-ping-pill:active {
+  transform: scale(0.97);
+}
+.quick-ping-pill:active .ailem-sticker {
+  transform: rotate(-2deg) scale(0.94);
+}
+
+/* Marker sticker badges */
+.map-marker-sticker-corner {
+  width: 14px;
+  height: 14px;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.18));
+}
+.map-marker-sticker-moving {
+  width: 13px;
+  height: 13px;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.18));
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .snowball-burst-layer {
+  .map-marker-fresh .map-marker-glow::after,
+  .ping-burst-particle,
+  .ping-burst-ring {
+    animation: none !important;
+  }
+  .ping-burst-particle,
+  .ping-burst-ring {
     display: none !important;
   }
+  .inbox-bell-ring,
+  .chat-bubble-pop,
+  .chat-reaction-pop,
+  .chat-wave-playing {
+    animation: none !important;
+  }
 }
 
+@keyframes inbox-bell-ring {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  20% {
+    transform: rotate(-14deg);
+  }
+  40% {
+    transform: rotate(12deg);
+  }
+  60% {
+    transform: rotate(-8deg);
+  }
+  80% {
+    transform: rotate(6deg);
+  }
+}
+.inbox-bell-ring {
+  transform-origin: top center;
+  animation: inbox-bell-ring 520ms var(--ease-out);
+}
 
+@keyframes chat-bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.chat-bubble-pop {
+  animation: chat-bubble-pop 180ms var(--ease-spring) both;
+}
 
+@keyframes chat-reaction-pop {
+  0% {
+    transform: scale(0.84);
+  }
+  55% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.chat-reaction-pop {
+  animation: chat-reaction-pop 200ms var(--ease-spring) both;
+}
+
+@keyframes chat-wave-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.55);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.chat-wave-playing {
+  transform-origin: center;
+  animation: chat-wave-pulse 680ms ease-in-out infinite;
+}

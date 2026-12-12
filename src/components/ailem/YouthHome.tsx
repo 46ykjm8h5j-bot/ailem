@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { ChevronRight, Mail, Sparkles, Wallet } from "lucide-react";
+import { Bell, ChevronRight, Mail, Sparkles, Wallet } from "lucide-react";
 import { useT } from "@/i18n";
-import { family, schoolHomework, youthMoney, youthPerson, youthTasks } from "@/lib/sampleData";
-import { Avatar, Button, Checkbox, Chip, IconButton } from "./primitives";
+import { schoolHomework, youthMoney, youthPerson, youthTasks } from "@/lib/sampleData";
+import { Button, Checkbox, Chip, IconButton } from "./primitives";
 import { MoneyAmount } from "./MoneyAmount";
+import { MomentsSection } from "./MomentsPreview";
 import { YouthSchedule, homeworkStatus, type HomeworkProgress } from "./SchoolScreen";
 import { HomeworkChip, YouthSection, YouthSheet } from "./YouthUI";
 import { YouthMoney } from "./YouthMoney";
@@ -13,14 +14,18 @@ export function YouthHome({
   done,
   onDone,
   onAi,
+  onOpenInbox,
+  onOpenMessages,
 }: {
   child: boolean;
   done: HomeworkProgress;
   onDone: (id: string, value: boolean) => void;
   onAi: () => void;
+  onOpenInbox?: () => void;
+  onOpenMessages?: () => void;
 }) {
   const { t } = useT();
-  const [sheet, setSheet] = useState<"money" | "inbox" | "moments" | null>(null);
+  const [sheet, setSheet] = useState<"money" | "inbox" | null>(null);
   const [tasks, setTasks] = useState<Record<string, boolean>>({});
   const tone = child ? "child" : "teen";
   const goal = youthMoney.goals[0];
@@ -29,37 +34,30 @@ export function YouthHome({
       <span className="rounded-full bg-pastel-peach px-3 py-1 text-[10px] font-semibold">
         {t("design.preview")}
       </span>
-      <div className="mt-4 flex items-center justify-between gap-3">
+      <div className="mt-3 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-[27px] font-extrabold leading-tight">
             {t(`youth.${tone}.greeting`).replace("{name}", youthPerson.name)}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">{t(`youth.${tone}.subtitle`)}</p>
         </div>
-        <IconButton
-          icon={Mail}
-          label={t("home.inbox")}
-          onClick={() => setSheet("inbox")}
-          className="shrink-0"
-        />
-      </div>
-      <YouthSection title={t("home.moments")}>
-        <div className="flex gap-5">
-          {family.map((person) => (
-            <Button
-              key={person.id}
-              variant="soft"
-              aria-label={`${t("home.moments")}: ${person.name}`}
-              className="flex-col gap-2 bg-transparent px-0 text-xs text-ink"
-              onClick={() => setSheet("moments")}
-            >
-              <Avatar size={52} initials={person.initials} tone={person.tone} />
-              {person.name}
-            </Button>
-          ))}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <IconButton
+            icon={Bell}
+            label={`${t("home.notifications")}, ${t("home.unread")}`}
+            onClick={() => (onOpenInbox ? onOpenInbox() : setSheet("inbox"))}
+            className="shrink-0"
+          />
+          <IconButton
+            icon={Mail}
+            label={t("home.inbox")}
+            onClick={() => (onOpenMessages ? onOpenMessages() : setSheet("inbox"))}
+            className="shrink-0"
+          />
         </div>
-      </YouthSection>
-      <div className="mt-6 flex flex-wrap gap-2">
+      </div>
+      <MomentsSection viewerPersonId={youthPerson.id} isYouth className="mt-5" />
+      <div className="mt-5 flex flex-wrap gap-2">
         <Chip icon={Sparkles} onClick={onAi}>
           {t(`youth.${tone}.explain`)}
         </Chip>
@@ -133,7 +131,7 @@ export function YouthHome({
         variant="soft"
         icon={Mail}
         className="mt-5 min-h-14 w-full"
-        onClick={() => setSheet("inbox")}
+        onClick={() => (onOpenMessages ? onOpenMessages() : setSheet("inbox"))}
       >
         {t("home.inbox")}
       </Button>
@@ -142,18 +140,6 @@ export function YouthHome({
       {sheet === "inbox" && (
         <YouthSheet title={t("home.inbox")} onClose={() => setSheet(null)}>
           <p className="text-sm leading-relaxed">{t("youth.sample.inbox")}</p>
-        </YouthSheet>
-      )}
-      {sheet === "moments" && (
-        <YouthSheet title={t("home.moments")} onClose={() => setSheet(null)}>
-          <div className="mb-5 flex gap-4">
-            {family.map((person) => (
-              <Avatar key={person.id} initials={person.initials} tone={person.tone} />
-            ))}
-          </div>
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            {t("home.moments.sheetBody")}
-          </p>
         </YouthSheet>
       )}
     </div>

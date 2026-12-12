@@ -16,6 +16,17 @@ import {
   updateDoc,
   writeBatch,
 } from "firebase/firestore";
+import { formatIsoWeekPeriod, formatMonthPeriod } from "@/features/money/logic";
+
+function shiftUtcMonths(base: Date, deltaMonths: number): string {
+  const d = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + deltaMonths, 15));
+  return formatMonthPeriod(d);
+}
+
+function shiftUtcWeeks(base: Date, deltaWeeks: number): string {
+  const d = new Date(base.getTime() + deltaWeeks * 7 * 86_400_000);
+  return formatIsoWeekPeriod(d);
+}
 
 const hasEmulator = Boolean(process.env["FIRESTORE_EMULATOR_HOST"]);
 
@@ -121,6 +132,7 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
         decidedAt: null,
         createdAt: now,
       });
+      const currentDate = new Date();
       await setDoc(doc(db, `families/${familyId}/allowanceRules/rule1`), {
         childMemberId: child1MemberId,
         amountMinor: 1000,
@@ -131,7 +143,8 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
         active: true,
         pausedUntil: null,
         createdBy: ownerMemberId,
-        lastSettledPeriod: "2026-W49",
+        startPeriod: shiftUtcWeeks(currentDate, -2),
+        lastSettledPeriod: shiftUtcWeeks(currentDate, -1),
         createdAt: now,
         updatedAt: now,
       });
@@ -404,5 +417,186 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
       updatedAt: serverTimestamp(),
     });
     await assertSucceeds(goodBatch.commit());
+  });
+
+  // ---- ALLOWANCE SETTLEMENT SECURITY FIX CASES ----
+
+  async function seedMonthlyRule(
+    ruleId: string,
+    opts: { startPeriod: string; lastSettledPeriod: string | null },
+  ) {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      const now = Timestamp.fromDate(new Date());
+      await setDoc(doc(adminDb, `families/${familyId}/allowanceRules/${ruleId}`), {
+        childMemberId: child1MemberId,
+        amountMinor: 1000,
+        frequency: "monthly",
+        dayOfWeek: null,
+        dayOfMonth: 1,
+        split: { spendPct: 70, savePct: 20, givePct: 10 },
+        active: true,
+        pausedUntil: null,
+        createdBy: ownerMemberId,
+        startPeriod: opts.startPeriod,
+        lastSettledPeriod: opts.lastSettledPeriod,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+  }
+
+  function buildSettlementBatch(
+    db: ReturnType<typeof authed>,
+    ruleId: string,
+    period: string,
+    baseBalances = { spend: 2000, save: 1000, give: 500 },
+  ) {
+    const spendId = `${ruleId}_${period}_spend`;
+    const saveId = `${ruleId}_${period}_save`;
+    const giveId = `${ruleId}_${period}_give`;
+    const batch = writeBatch(db);
+    batch.set(doc(db, `families/${familyId}/moneyLedger/${spendId}`), {
+      accountMemberId: child1MemberId,
+      bucket: "spend",
+      type: "allowance",
+      amountMinor: 700,
+      note: period,
+      createdBy: child1MemberId,
+      createdAt: serverTimestamp(),
+      relatedRequestId: null,
+      reversalOf: null,
+    });
+    batch.set(doc(db, `families/${familyId}/moneyLedger/${saveId}`), {
+      accountMemberId: child1MemberId,
+      bucket: "save",
+      type: "allowance",
+      amountMinor: 200,
+      note: period,
+      createdBy: child1MemberId,
+      createdAt: serverTimestamp(),
+      relatedRequestId: null,
+      reversalOf: null,
+    });
+    batch.set(doc(db, `families/${familyId}/moneyLedger/${giveId}`), {
+      accountMemberId: child1MemberId,
+      bucket: "give",
+      type: "allowance",
+      amountMinor: 100,
+      note: period,
+      createdBy: child1MemberId,
+      createdAt: serverTimestamp(),
+      relatedRequestId: null,
+      reversalOf: null,
+    });
+    batch.update(doc(db, `families/${familyId}/moneyAccounts/${child1MemberId}`), {
+      spendMinor: baseBalances.spend + 700,
+      saveMinor: baseBalances.save + 200,
+      giveMinor: baseBalances.give + 100,
+      lastLedgerIds: [spendId, saveId, giveId],
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, `families/${familyId}/allowanceRules/${ruleId}`), {
+      lastSettledPeriod: period,
+      updatedAt: serverTimestamp(),
+    });
+    return batch;
+  }
+
+  it("ABUSE 11: child settles 2000-01 on new rule (lastSettledPeriod null) -> DENIED", async () => {
+    const curMonth = formatMonthPeriod(new Date());
+    await seedMonthlyRule("mruleNew", { startPeriod: curMonth, lastSettledPeriod: null });
+    const db = authed(child1Uid);
+    await assertFails(buildSettlementBatch(db, "mruleNew", "2000-01").commit());
+  });
+
+  it("ABUSE 12: child settles a period before startPeriod -> DENIED", async () => {
+    const now = new Date();
+    const curMonth = formatMonthPeriod(now);
+    const prevMonth = shiftUtcMonths(now, -1);
+    await seedMonthlyRule("mruleStart", { startPeriod: curMonth, lastSettledPeriod: null });
+    const db = authed(child1Uid);
+    await assertFails(buildSettlementBatch(db, "mruleStart", prevMonth).commit());
+  });
+
+  it("ABUSE 13: child settles a future period (weekly next ISO week & monthly next month) -> DENIED", async () => {
+    const now = new Date();
+    const nextWeek = shiftUtcWeeks(now, 1);
+    const curMonth = formatMonthPeriod(now);
+    const nextMonth = shiftUtcMonths(now, 1);
+    await seedMonthlyRule("mruleFuture", { startPeriod: curMonth, lastSettledPeriod: null });
+    const db = authed(child1Uid);
+    await assertFails(buildSettlementBatch(db, "rule1", nextWeek).commit());
+    await assertFails(buildSettlementBatch(db, "mruleFuture", nextMonth).commit());
+  });
+
+  it("ABUSE 14: child settles the same period twice -> DENIED", async () => {
+    const now = new Date();
+    const curMonth = formatMonthPeriod(now);
+    await seedMonthlyRule("mruleDup", { startPeriod: curMonth, lastSettledPeriod: null });
+    const db = authed(child1Uid);
+    await assertSucceeds(buildSettlementBatch(db, "mruleDup", curMonth).commit());
+    await assertFails(
+      buildSettlementBatch(db, "mruleDup", curMonth, {
+        spend: 2700,
+        save: 1200,
+        give: 600,
+      }).commit(),
+    );
+  });
+
+  it("ABUSE 15: child settles the 9th missed period in one go -> DENIED", async () => {
+    const now = new Date();
+    // Case A: lastSettledPeriod was 10 months ago; 9th missed period (+9 months) must fail
+    const startA = shiftUtcMonths(now, -11);
+    const lastA = shiftUtcMonths(now, -10);
+    const ninthMissedA = shiftUtcMonths(now, -1); // distance 9 from lastA
+    await seedMonthlyRule("mruleCapA", { startPeriod: startA, lastSettledPeriod: lastA });
+    const db = authed(child1Uid);
+    await assertFails(buildSettlementBatch(db, "mruleCapA", ninthMissedA).commit());
+
+    // Case B: lastSettledPeriod is null, startPeriod was 9 months ago; 9th period (distance 8) must fail
+    const startB = shiftUtcMonths(now, -9);
+    const ninthPeriodB = shiftUtcMonths(now, -1); // distance 8 from startB (9th period including startB)
+    await seedMonthlyRule("mruleCapB", { startPeriod: startB, lastSettledPeriod: null });
+    await assertFails(buildSettlementBatch(db, "mruleCapB", ninthPeriodB).commit());
+  });
+
+  it("ABUSE 16: adult cannot create allowance rule with backdated startPeriod -> DENIED", async () => {
+    const ownerDb = authed(ownerUid);
+    await assertFails(
+      setDoc(doc(ownerDb, `families/${familyId}/allowanceRules/ruleBackdated`), {
+        childMemberId: child1MemberId,
+        amountMinor: 1000,
+        frequency: "monthly",
+        dayOfWeek: null,
+        dayOfMonth: 1,
+        split: { spendPct: 70, savePct: 20, givePct: 10 },
+        active: true,
+        pausedUntil: null,
+        createdBy: ownerMemberId,
+        startPeriod: "2000-01",
+        lastSettledPeriod: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  it("VALID 17: child settles valid current weekly and monthly period -> ALLOWED", async () => {
+    const now = new Date();
+    const curWeek = formatIsoWeekPeriod(now);
+    const curMonth = formatMonthPeriod(now);
+    await seedMonthlyRule("mruleOk", { startPeriod: curMonth, lastSettledPeriod: null });
+    const db = authed(child1Uid);
+
+    await assertSucceeds(buildSettlementBatch(db, "rule1", curWeek).commit());
+    await assertSucceeds(
+      buildSettlementBatch(db, "mruleOk", curMonth, {
+        spend: 2700,
+        save: 1200,
+        give: 600,
+      }).commit(),
+    );
   });
 });

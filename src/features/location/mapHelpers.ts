@@ -1,6 +1,8 @@
 import type { SavedPlaceRow } from "@/integrations/firebase/types";
 import type { Dict } from "@/i18n/en";
+import { EMOJI_FALLBACK } from "@/features/stickers/ailemStickers";
 import { distanceM, OLD_MS, STALE_MS } from "./geo";
+import type { TripSummary } from "./history";
 import type { MapMember } from "./location.functions";
 
 export type MapLayerStyle = "light" | "satellite";
@@ -18,8 +20,16 @@ export function resolveStadiaStyleUrl(layer: MapLayerStyle, isDark: boolean): st
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const MOVING_SPEED_MPS = 1.5;
+export const HEADING_MIN_DISTANCE_M = 20;
 
 export type MemberVisualState = "live" | "stale" | "old" | "paused" | "off";
+
+export type MemberPlaceEventSummary = {
+  id: string;
+  placeName: string;
+  kind: "arrived" | "left";
+  occurredAt: string;
+};
 
 export type MapMemberView = MapMember & {
   avatarUrl?: string | null;
@@ -27,6 +37,19 @@ export type MapMemberView = MapMember & {
   batteryCharging?: boolean;
   speedMps?: number | null;
   hereSince?: string | null;
+  phone?: string | null;
+  headingDeg?: number | null;
+  placeEventsToday?: MemberPlaceEventSummary[];
+  alertPrefsEnabled?: {
+    placeAlertsEnabled: boolean;
+    checkInsEnabled: boolean;
+  } | null;
+};
+
+export type FixSample = {
+  lat: number;
+  lng: number;
+  at: number;
 };
 
 export function memberVisualState(member: MapMember, serverNowMs: number): MemberVisualState {
@@ -56,6 +79,71 @@ export function isSustainedMoving(speedMps: number | null | undefined): boolean 
   return typeof speedMps === "number" && Number.isFinite(speedMps) && speedMps >= MOVING_SPEED_MPS;
 }
 
+export function computeBearingDeg(
+  fromLat: number,
+  fromLng: number,
+  toLat: number,
+  toLng: number,
+): number {
+  const rad = Math.PI / 180;
+  const lat1 = fromLat * rad;
+  const lat2 = toLat * rad;
+  const dLng = (toLng - fromLng) * rad;
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  const deg = (Math.atan2(y, x) * 180) / Math.PI;
+  return (deg + 360) % 360;
+}
+
+export function recordMemberFix(
+  history: readonly FixSample[],
+  next: FixSample,
+  maxKeep = 8,
+): FixSample[] {
+  if (!Number.isFinite(next.lat) || !Number.isFinite(next.lng) || !Number.isFinite(next.at)) {
+    return [...history];
+  }
+  const last = history[history.length - 1];
+  if (last && next.at <= last.at && distanceM(last.lat, last.lng, next.lat, next.lng) < 1) {
+    return [...history];
+  }
+  const merged = [...history, next];
+  return merged.length > maxKeep ? merged.slice(merged.length - maxKeep) : merged;
+}
+
+/**
+ * Computes movement bearing strictly from the last two accepted fixes that are >= 20 m apart
+ * and still within the live freshness window (`STALE_MS`). Returns `null` if unavailable.
+ */
+export function computeClientHeading(
+  fixes: readonly FixSample[],
+  serverNowMs: number,
+): number | null {
+  if (fixes.length < 2) return null;
+  const latest = fixes[fixes.length - 1];
+  if (!latest) return null;
+  if (Math.max(0, serverNowMs - latest.at) >= STALE_MS) return null;
+
+  for (let i = fixes.length - 2; i >= 0; i--) {
+    const earlier = fixes[i];
+    if (!earlier) continue;
+    if (latest.at - earlier.at > OLD_MS) break;
+    const dist = distanceM(earlier.lat, earlier.lng, latest.lat, latest.lng);
+    if (dist >= HEADING_MIN_DISTANCE_M) {
+      return computeBearingDeg(earlier.lat, earlier.lng, latest.lat, latest.lng);
+    }
+  }
+  return null;
+}
+
+export function formatShortTime(iso: string, lang: string): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "";
+  return new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit" }).format(
+    new Date(parsed),
+  );
+}
+
 export function formatFreshnessLabel(
   member: MapMember,
   serverNowMs: number,
@@ -81,6 +169,94 @@ export function formatFreshnessLabel(
   return t("loc.updatedMinAgo").replace("{n}", String(mins));
 }
 
+export function formatMemberStatusLine(
+  member: MapMemberView,
+  containingPlace: SavedPlaceRow | null,
+  serverNowMs: number,
+  lang: string,
+  t: (k: keyof Dict) => string,
+): string {
+  const state = memberVisualState(member, serverNowMs);
+  if (state === "paused") return t("loc.status.paused");
+  if (state === "off") return t("loc.status.off");
+  if (state === "stale" || state === "old") {
+    return formatFreshnessLabel(member, serverNowMs, t);
+  }
+  if (isSustainedMoving(member.speedMps)) {
+    return `${t("loc.moving")}, ${formatApproxSpeed(member.speedMps!, lang, t)}`;
+  }
+  if (containingPlace && member.hereSince) {
+    const time = formatShortTime(member.hereSince, lang);
+    if (time) {
+      return t("loc.atPlaceSince").replace("{place}", containingPlace.name).replace("{time}", time);
+    }
+  }
+  if (containingPlace) {
+    return t("loc.atPlaceNow").replace("{place}", containingPlace.name);
+  }
+  if (member.hereSince) {
+    const time = formatShortTime(member.hereSince, lang);
+    if (time) {
+      return t("loc.hereSince").replace("{time}", time);
+    }
+  }
+  return formatFreshnessLabel(member, serverNowMs, t);
+}
+
+export function getMemberCornerStatusKey(
+  member: MapMemberView,
+  state: MemberVisualState,
+  containingPlace: SavedPlaceRow | null,
+): string | null {
+  if (state !== "live") return null;
+  if (isSustainedMoving(member.speedMps)) {
+    return (member.speedMps ?? 0) >= 5.0 ? "status_moving_fast" : "status_walking";
+  }
+  if (!containingPlace) return null;
+  if (containingPlace.kind === "home") return "status_home";
+  if (containingPlace.kind === "school") return "status_school";
+  if (containingPlace.kind === "work") return "status_work";
+  return null;
+}
+
+export function getMemberIllustrationStatusKey(
+  member: MapMemberView,
+  state: MemberVisualState,
+  containingPlace: SavedPlaceRow | null,
+): string | null {
+  if (state === "paused" || state === "off") return null;
+  if (state === "stale" || state === "old") return "status_stale";
+  if (isSustainedMoving(member.speedMps)) {
+    return (member.speedMps ?? 0) >= 5.0 ? "status_moving_fast" : "status_walking";
+  }
+  if (containingPlace) {
+    if (containingPlace.kind === "home") return "status_home";
+    if (containingPlace.kind === "school") return "status_school";
+    if (containingPlace.kind === "work") return "status_work";
+    return "status_place";
+  }
+  if (member.lat !== null && member.lng !== null) return "status_place";
+  return null;
+}
+
+export function getMemberCornerEmoji(
+  member: MapMemberView,
+  state: MemberVisualState,
+  containingPlace: SavedPlaceRow | null,
+): string | null {
+  const key = getMemberCornerStatusKey(member, state, containingPlace);
+  return key ? (EMOJI_FALLBACK[key] ?? null) : null;
+}
+
+export function getMemberIllustrationEmoji(
+  member: MapMemberView,
+  state: MemberVisualState,
+  containingPlace: SavedPlaceRow | null,
+): string | null {
+  const key = getMemberIllustrationStatusKey(member, state, containingPlace);
+  return key ? (EMOJI_FALLBACK[key] ?? null) : null;
+}
+
 export function formatApproxSpeed(
   speedMps: number,
   lang: string,
@@ -99,6 +275,18 @@ export function initialsFromName(name: string): string {
     .join("")
     .slice(0, 2)
     .toUpperCase();
+}
+
+export function reverseGeocodeCacheKey(
+  lat: number,
+  lng: number,
+  updatedAt?: string | null,
+): string {
+  return `${lat.toFixed(4)},${lng.toFixed(4)},${updatedAt ?? ""}`;
+}
+
+export function buildDirectionsUrl(lat: number, lng: number): string {
+  return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
 }
 
 export function findContainingPlace(
@@ -128,6 +316,117 @@ export function membersInsidePlace(
       m.lng !== null &&
       distanceM(m.lat, m.lng, place.lat, place.lng) <= place.radius_m,
   );
+}
+
+const STATE_SORT_RANK: Record<MemberVisualState, number> = {
+  live: 0,
+  stale: 1,
+  paused: 2,
+  old: 3,
+  off: 4,
+};
+
+export function sortMembersLiveFirst(
+  members: readonly MapMemberView[],
+  serverNowMs: number,
+): MapMemberView[] {
+  return members
+    .map((member, index) => ({
+      member,
+      index,
+      rank: STATE_SORT_RANK[memberVisualState(member, serverNowMs)],
+    }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.member);
+}
+
+export function filterMembersByQuery(
+  members: readonly MapMemberView[],
+  places: SavedPlaceRow[],
+  query: string,
+  serverNowMs?: number,
+): MapMemberView[] {
+  const q = query.trim().toLocaleLowerCase();
+  if (!q) return [...members];
+  return members.filter((m) => {
+    if (m.name.toLocaleLowerCase().includes(q)) return true;
+    const isLive = serverNowMs === undefined || memberVisualState(m, serverNowMs) === "live";
+    if (isLive) {
+      const place = findContainingPlace(m.lat, m.lng, places);
+      if (place && place.name.toLocaleLowerCase().includes(q)) return true;
+    }
+    return false;
+  });
+}
+
+function sameLocalDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+/**
+ * Builds today's recorded trip segments as a GeoJSON MultiLineString so missing GPS
+ * intervals naturally appear as disconnected gaps (no straight-line bridging across gaps).
+ */
+export function buildTodayTrailGeoJson(
+  trips: readonly TripSummary[],
+  serverNowMs: number,
+  livePoint?: [number, number] | null,
+) {
+  const segments: Array<[[number, number], [number, number]]> = [];
+  for (const trip of trips) {
+    const startMs = Date.parse(trip.startedAt);
+    if (!Number.isFinite(startMs) || !sameLocalDay(startMs, serverNowMs)) continue;
+    const startCoord: [number, number] = [trip.startLng, trip.startLat];
+    if (trip.endLat !== null && trip.endLng !== null) {
+      if (
+        Math.abs(trip.startLat - trip.endLat) > 1e-6 ||
+        Math.abs(trip.startLng - trip.endLng) > 1e-6
+      ) {
+        segments.push([startCoord, [trip.endLng, trip.endLat]]);
+      }
+    } else if (trip.status === "active" && livePoint) {
+      if (
+        Math.abs(trip.startLat - livePoint[1]) > 1e-6 ||
+        Math.abs(trip.startLng - livePoint[0]) > 1e-6
+      ) {
+        segments.push([startCoord, livePoint]);
+      }
+    }
+  }
+
+  if (segments.length === 0) {
+    return {
+      type: "FeatureCollection" as const,
+      features: [] as Array<{
+        type: "Feature";
+        properties: Record<string, never>;
+        geometry: {
+          type: "MultiLineString";
+          coordinates: Array<[[number, number], [number, number]]>;
+        };
+      }>,
+    };
+  }
+
+  return {
+    type: "FeatureCollection" as const,
+    features: [
+      {
+        type: "Feature" as const,
+        properties: {},
+        geometry: {
+          type: "MultiLineString" as const,
+          coordinates: segments,
+        },
+      },
+    ],
+  };
 }
 
 export type MarkerCluster = {

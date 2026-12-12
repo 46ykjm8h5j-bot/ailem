@@ -26,6 +26,7 @@ import {
 import { Composer, MessageBubble } from "@/components/ailem/chat";
 import { Orb, OrbDisconnected } from "@/components/ailem/Orb";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
+import { BrandLogo } from "@/components/ailem/BrandLogo";
 import { Onboarding } from "@/components/ailem/Onboarding";
 import { languageNames, languages, useT, type Lang } from "@/i18n";
 
@@ -100,13 +101,7 @@ function DesignPage() {
     <div className="atmosphere min-h-screen">
       <div className="mx-auto max-w-lg px-5 pb-24 pt-6">
         <header className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span
-              className="size-7 rounded-full border-[5px] border-forest border-r-transparent"
-              aria-hidden
-            />
-            <span className="text-lg font-extrabold tracking-tight">AILEM</span>
-          </div>
+          <BrandLogo size={34} />
           <span className="rounded-full bg-pastel-peach px-3 py-1 text-xs font-semibold text-ink">
             {t("design.preview")}
           </span>

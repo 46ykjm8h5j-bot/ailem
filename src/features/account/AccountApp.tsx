@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Button, IconButton } from "@/components/ailem/primitives";
+import { BrandLogo } from "@/components/ailem/BrandLogo";
 import { Orb } from "@/components/ailem/Orb";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -160,6 +161,7 @@ export function AccountApp() {
             onOpenCheckIn={() => setCheckInOpen(true)}
             onOpenAlerts={() => setAlertsOpen(true)}
             unreadAlertsCount={safety.unreadAlertsCount}
+            alerts={safety.alerts}
             focusTarget={mapFocusTarget}
           />
         )}
@@ -270,13 +272,7 @@ export function AccountApp() {
       >
         {!isMap && (
           <header className="flex shrink-0 items-center justify-between px-5 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
-            <div className="flex items-center gap-2.5">
-              <span
-                className="size-8 rounded-full border-[5px] border-forest border-r-transparent"
-                aria-hidden
-              />
-              <span className="text-lg font-extrabold text-ink">{t("acct.brand")}</span>
-            </div>
+            <BrandLogo size={36} />
             <div className="flex items-center gap-1.5">
               <button
                 type="button"

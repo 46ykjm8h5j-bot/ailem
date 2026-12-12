@@ -6,10 +6,19 @@ export const PING_DAILY_LIMIT = 20;
 export const PING_DAY_MS = 24 * 60 * 60 * 1000;
 export const FAST_MOVING_MPS = 5.0;
 
+export type PingGroupId = "love" | "checkin" | "getting_around" | "fun" | "seasonal";
+export type PingPresetTone = "rose" | "mint" | "blue" | "peach";
+export type PingIntensity = "subtle" | "medium" | "big";
+
 export type PingPreset = {
   type: PingType;
   labelKey: keyof Dict;
+  shortLabelKey: keyof Dict;
   sentenceKey: keyof Dict;
+  emoji: string;
+  group: PingGroupId;
+  tone: PingPresetTone;
+  intensity: PingIntensity;
   seasonal?: boolean;
 };
 
@@ -17,32 +26,62 @@ export const PING_PRESETS: readonly PingPreset[] = [
   {
     type: "thinking_of_you",
     labelKey: "ping.preset.thinking_of_you.label",
+    shortLabelKey: "ping.short.thinking_of_you",
     sentenceKey: "ping.preset.thinking_of_you.sentence",
+    emoji: "❤️",
+    group: "love",
+    tone: "rose",
+    intensity: "big",
   },
   {
     type: "call_me",
     labelKey: "ping.preset.call_me.label",
+    shortLabelKey: "ping.short.call_me",
     sentenceKey: "ping.preset.call_me.sentence",
+    emoji: "📞",
+    group: "checkin",
+    tone: "mint",
+    intensity: "medium",
   },
   {
     type: "are_you_ok",
     labelKey: "ping.preset.are_you_ok.label",
+    shortLabelKey: "ping.short.are_you_ok",
     sentenceKey: "ping.preset.are_you_ok.sentence",
+    emoji: "💬",
+    group: "checkin",
+    tone: "blue",
+    intensity: "medium",
   },
   {
     type: "arrived_safely",
     labelKey: "ping.preset.arrived_safely.label",
+    shortLabelKey: "ping.short.arrived_safely",
     sentenceKey: "ping.preset.arrived_safely.sentence",
+    emoji: "✅",
+    group: "checkin",
+    tone: "mint",
+    intensity: "medium",
   },
   {
     type: "slow_down",
     labelKey: "ping.preset.slow_down.label",
+    shortLabelKey: "ping.short.slow_down",
     sentenceKey: "ping.preset.slow_down.sentence",
+    emoji: "🐢",
+    group: "getting_around",
+    tone: "peach",
+    intensity: "medium",
   },
   {
     type: "snowball",
     labelKey: "ping.preset.snowball.label",
+    shortLabelKey: "ping.short.snowball",
     sentenceKey: "ping.preset.snowball.sentence",
+    emoji: "⛄",
+    group: "seasonal",
+    tone: "blue",
+    intensity: "big",
     seasonal: true,
   },
 ] as const;
@@ -53,8 +92,74 @@ export const YOUTH_ALLOWED_PINGS: ReadonlySet<PingType> = new Set([
   "snowball",
 ]);
 
-export function getPingPreset(type: PingType): PingPreset {
+export function getPingPreset(type: PingType | string): PingPreset {
   return PING_PRESETS.find((p) => p.type === type) ?? PING_PRESETS[0]!;
+}
+
+export function isSeasonalPresetActive(type: string, now = new Date()): boolean {
+  const month = now.getMonth(); // 0 = Jan, 11 = Dec
+  const day = now.getDate();
+  if (type === "snowball") {
+    return month === 11 || month === 0 || month === 1;
+  }
+  if (type === "novruz") {
+    return month === 2 && day >= 1 && day <= 25;
+  }
+  return true;
+}
+
+export function filterSeasonalPresets(
+  presets: readonly PingPreset[],
+  now = new Date(),
+): PingPreset[] {
+  return presets.filter((p) => !p.seasonal || isSeasonalPresetActive(p.type, now));
+}
+
+export type QuickPingContext = {
+  movingFast?: boolean;
+  staleOrOld?: boolean;
+  justArrived?: boolean;
+};
+
+export function orderQuickPingPresets(
+  presets: readonly PingPreset[],
+  context: QuickPingContext,
+  now = new Date(),
+): PingPreset[] {
+  const active = filterSeasonalPresets(presets, now);
+  const priorityType: PingType | null = context.movingFast
+    ? "slow_down"
+    : context.staleOrOld
+      ? "are_you_ok"
+      : context.justArrived
+        ? "arrived_safely"
+        : "thinking_of_you";
+
+  if (!priorityType) return active;
+  const idx = active.findIndex((p) => p.type === priorityType);
+  if (idx <= 0) return active;
+  const copy = [...active];
+  const [picked] = copy.splice(idx, 1);
+  return picked ? [picked, ...copy] : active;
+}
+
+export const PING_GROUP_ORDER: readonly { group: PingGroupId; labelKey: keyof Dict }[] = [
+  { group: "love", labelKey: "ping.group.love" },
+  { group: "checkin", labelKey: "ping.group.checkin" },
+  { group: "getting_around", labelKey: "ping.group.getting_around" },
+  { group: "fun", labelKey: "ping.group.fun" },
+  { group: "seasonal", labelKey: "ping.group.seasonal" },
+];
+
+export function groupPingPresets(
+  presets: readonly PingPreset[],
+  now = new Date(),
+): Array<{ group: PingGroupId; labelKey: keyof Dict; items: PingPreset[] }> {
+  const active = filterSeasonalPresets(presets, now);
+  return PING_GROUP_ORDER.map((g) => ({
+    ...g,
+    items: active.filter((p) => p.group === g.group),
+  })).filter((section) => section.items.length > 0);
 }
 
 export function isAdultRole(role: string): boolean {
