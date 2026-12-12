@@ -1,0 +1,2679 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // =========================================================================
+    // Global Deny-All Baseline (Pillar 1)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Core Identity, Validation & Membership Helper Functions
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCompositeId(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 260
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCode(code) {
+      return code is string
+        && code.size() >= 16
+        && code.size() <= 128
+        && code.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isReqString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isIsoOpt(val) {
+      return val == null || (val is string && val.size() >= 4 && val.size() <= 40);
+    }
+
+    function hasNoExtraKeys(allowedKeys) {
+      return request.resource.data.keys().hasOnly(allowedKeys);
+    }
+
+    function hasRequiredKeys(requiredKeys) {
+      return request.resource.data.keys().hasAll(requiredKeys);
+    }
+
+    function unchangedFields(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function onlyChangedFields(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    // =========================================================================
+    // O(1) Family Membership & Role Helpers (Master Gate)
+    // =========================================================================
+    function memberIndexPath(familyId, uid) {
+      return /databases/$(database)/documents/families/$(familyId)/memberByUid/$(uid);
+    }
+
+    function isFamilyMember(familyId) {
+      return isVerifiedUser()
+        && isValidId(familyId)
+        && exists(memberIndexPath(familyId, request.auth.uid))
+        && get(memberIndexPath(familyId, request.auth.uid)).data.status == 'active';
+    }
+
+    function memberRole(familyId) {
+      return get(memberIndexPath(familyId, request.auth.uid)).data.role;
+    }
+
+    function myMemberId(familyId) {
+      return get(memberIndexPath(familyId, request.auth.uid)).data.member_id;
+    }
+
+    function isFamilyOwner(familyId) {
+      return isFamilyMember(familyId) && memberRole(familyId) == 'owner';
+    }
+
+    function isFamilyAdult(familyId) {
+      return isFamilyMember(familyId) && (memberRole(familyId) in ['owner', 'adult']);
+    }
+
+    function isGuardianOf(familyId, targetMemberId) {
+      return isFamilyMember(familyId)
+        && isValidId(targetMemberId)
+        && exists(/databases/$(database)/documents/families/$(familyId)/guardians/$(myMemberId(familyId) + '_' + targetMemberId));
+    }
+
+    function isAssignedGuardian(familyId) {
+      return isFamilyAdult(familyId)
+        && exists(/databases/$(database)/documents/families/$(familyId)/guardianByMember/$(myMemberId(familyId)));
+    }
+
+    function canViewAudience(familyId, targetMemberId, audience) {
+      return isFamilyMember(familyId) && (
+        myMemberId(familyId) == targetMemberId
+        || (
+          isFamilyAdult(familyId) && (
+            audience == 'family'
+            || audience == 'adults'
+            || (audience == 'guardians' && isGuardianOf(familyId, targetMemberId))
+          )
+        )
+      );
+    }
+
+    // =========================================================================
+    // Strict Entity Schema Validators (Pillar 3 & Synchronicity with Blueprint)
+    // =========================================================================
+    function isValidProfile(data, userId) {
+      return data.keys().hasAll(['id', 'display_name', 'language', 'timezone', 'timezone_initialized', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'display_name', 'language', 'birthday', 'timezone', 'timezone_initialized', 'avatar_url', 'family_id', 'created_at', 'updated_at'])
+        && data.id == userId
+        && isReqString(data.display_name, 1, 80)
+        && (data.language in ['az', 'en', 'ru', 'tr'])
+        && (data.get('birthday', null) == null || (data.birthday is string && data.birthday.size() == 10 && data.birthday.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+        && isReqString(data.timezone, 1, 100)
+        && data.timezone_initialized is bool
+        && isOptString(data.get('avatar_url', null), 500)
+        && (data.get('family_id', null) == null || isValidId(data.family_id))
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.keys().hasAll(['user_id', 'notification_settings', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['user_id', 'quiet_hours_start', 'quiet_hours_end', 'notification_settings', 'created_at', 'updated_at'])
+        && data.user_id == userId
+        && (data.get('quiet_hours_start', null) == null || (data.quiet_hours_start is string && data.quiet_hours_start.size() == 5 && data.quiet_hours_start.matches('^\\d{2}:\\d{2}$')))
+        && (data.get('quiet_hours_end', null) == null || (data.quiet_hours_end is string && data.quiet_hours_end.size() == 5 && data.quiet_hours_end.matches('^\\d{2}:\\d{2}$')))
+        && data.notification_settings is map
+        && data.notification_settings.keys().hasAll(['family', 'reminders'])
+        && data.notification_settings.keys().hasOnly(['family', 'reminders'])
+        && data.notification_settings.family is bool
+        && data.notification_settings.reminders is bool
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidFamily(data, familyId) {
+      return data.keys().hasAll(['id', 'name', 'created_by', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'name', 'created_by', 'created_at', 'updated_at'])
+        && data.id == familyId
+        && isReqString(data.name, 1, 80)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidMember(data, familyId, memberId) {
+      return data.keys().hasAll(['id', 'family_id', 'display_name', 'role', 'status', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'user_id', 'display_name', 'role', 'status', 'relationship', 'joined_at', 'created_at', 'updated_at'])
+        && data.id == memberId
+        && data.family_id == familyId
+        && (data.get('user_id', null) == null || isValidId(data.user_id))
+        && isReqString(data.display_name, 1, 80)
+        && (data.role in ['owner', 'adult', 'teen', 'child'])
+        && (data.status in ['invited', 'active', 'removed'])
+        && isOptString(data.get('relationship', null), 80)
+        && (data.get('joined_at', null) == null || data.joined_at is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidMemberIndex(data, familyId, userId) {
+      return data.keys().hasAll(['user_id', 'family_id', 'member_id', 'role', 'status', 'updated_at'])
+        && data.keys().hasOnly(['user_id', 'family_id', 'member_id', 'role', 'status', 'invite_code', 'updated_at'])
+        && data.user_id == userId
+        && data.family_id == familyId
+        && isValidId(data.member_id)
+        && (data.role in ['owner', 'adult', 'teen', 'child'])
+        && (data.status in ['active', 'removed'])
+        && (data.get('invite_code', null) == null || isValidCode(data.invite_code))
+        && data.updated_at is timestamp;
+    }
+
+    function isValidInvitation(data, familyId, inviteId) {
+      return data.keys().hasAll(['id', 'family_id', 'member_id', 'code', 'created_by', 'expires_at', 'created_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'member_id', 'code', 'created_by', 'expires_at', 'used_at', 'revoked_at', 'created_at'])
+        && data.id == inviteId
+        && data.family_id == familyId
+        && isValidId(data.member_id)
+        && isValidCode(data.code)
+        && isValidId(data.created_by)
+        && data.expires_at is timestamp
+        && (data.get('used_at', null) == null || data.used_at is timestamp)
+        && (data.get('revoked_at', null) == null || data.revoked_at is timestamp)
+        && data.created_at is timestamp;
+    }
+
+    function isValidInviteCode(data, code) {
+      return data.keys().hasAll(['code', 'family_id', 'family_name', 'invite_id', 'member_id', 'role', 'created_by', 'expires_at', 'created_at'])
+        && data.keys().hasOnly(['code', 'family_id', 'family_name', 'invite_id', 'member_id', 'role', 'created_by', 'expires_at', 'used_at', 'used_by', 'revoked_at', 'created_at'])
+        && data.code == code
+        && isValidCode(data.code)
+        && isValidId(data.family_id)
+        && isReqString(data.family_name, 1, 80)
+        && isValidId(data.invite_id)
+        && isValidId(data.member_id)
+        && (data.role in ['adult', 'teen', 'child'])
+        && isValidId(data.created_by)
+        && data.expires_at is timestamp
+        && (data.get('used_at', null) == null || data.used_at is timestamp)
+        && (data.get('used_by', null) == null || isValidId(data.used_by))
+        && (data.get('revoked_at', null) == null || data.revoked_at is timestamp)
+        && data.created_at is timestamp;
+    }
+
+    function isValidGuardian(data, familyId, assignmentId) {
+      return data.keys().hasAll(['id', 'family_id', 'guardian_member_id', 'child_member_id', 'assigned_by', 'created_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'guardian_member_id', 'child_member_id', 'assigned_by', 'created_at'])
+        && data.id == assignmentId
+        && assignmentId == (data.guardian_member_id + '_' + data.child_member_id)
+        && data.family_id == familyId
+        && isValidId(data.guardian_member_id)
+        && isValidId(data.child_member_id)
+        && data.guardian_member_id != data.child_member_id
+        && isValidId(data.assigned_by)
+        && data.created_at is timestamp;
+    }
+
+    function isValidGuardianMemberIndex(data, familyId, memberId) {
+      return data.keys().hasAll(['member_id', 'family_id', 'updated_at'])
+        && data.keys().hasOnly(['member_id', 'family_id', 'updated_at'])
+        && data.member_id == memberId
+        && data.family_id == familyId
+        && data.updated_at is timestamp;
+    }
+
+    function isValidEvent(data, familyId, eventId) {
+      return data.keys().hasAll(['id', 'family_id', 'created_by', 'title', 'category', 'starts_at', 'ends_at', 'all_day', 'timezone', 'visibility', 'followup_enabled', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'created_by', 'title', 'description', 'location_text', 'category', 'starts_at', 'ends_at', 'all_day', 'timezone', 'visibility', 'recurrence', 'followup_enabled', 'participant_member_ids', 'participant_responses', 'skipped_dates', 'completions', 'created_at', 'updated_at'])
+        && data.id == eventId
+        && data.family_id == familyId
+        && isValidId(data.created_by)
+        && isReqString(data.title, 1, 120)
+        && isOptString(data.get('description', ''), 4000)
+        && isOptString(data.get('location_text', ''), 240)
+        && (data.category in ['sport', 'school', 'family', 'health', 'home', 'celebration', 'work', 'other'])
+        && isReqString(data.starts_at, 4, 40)
+        && isReqString(data.ends_at, 4, 40)
+        && data.all_day is bool
+        && isReqString(data.timezone, 1, 100)
+        && (data.visibility in ['private', 'family', 'selected'])
+        && (data.get('recurrence', null) == null || (data.recurrence is map && data.recurrence.keys().size() <= 5))
+        && data.followup_enabled is bool
+        && (data.get('participant_member_ids', []) is list && data.get('participant_member_ids', []).size() <= 200)
+        && (data.visibility != 'private' || data.get('participant_member_ids', []).size() == 0)
+        && (data.get('participant_responses', {}) is map && data.get('participant_responses', {}).keys().size() <= 200)
+        && (data.get('skipped_dates', []) is list && data.get('skipped_dates', []).size() <= 366)
+        && (data.get('completions', {}) is map && data.get('completions', {}).keys().size() <= 366)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidTask(data, familyId, taskId) {
+      return data.keys().hasAll(['id', 'family_id', 'created_by', 'title', 'visibility', 'status', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'created_by', 'title', 'notes', 'assigned_member_id', 'due_at', 'visibility', 'linked_event_id', 'status', 'completed_at', 'completed_by_member_id', 'created_at', 'updated_at'])
+        && data.id == taskId
+        && data.family_id == familyId
+        && isValidId(data.created_by)
+        && isReqString(data.title, 1, 120)
+        && isOptString(data.get('notes', ''), 4000)
+        && (data.get('assigned_member_id', null) == null || isValidId(data.assigned_member_id))
+        && isIsoOpt(data.get('due_at', null))
+        && (data.visibility in ['private', 'family'])
+        && (data.get('linked_event_id', null) == null || isValidId(data.linked_event_id))
+        && (data.status in ['open', 'done'])
+        && (data.get('completed_at', null) == null || data.completed_at is timestamp)
+        && (data.get('completed_by_member_id', null) == null || isValidId(data.completed_by_member_id))
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidGroceryList(data, familyId, listId) {
+      return data.keys().hasAll(['id', 'family_id', 'created_by', 'name', 'kind', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'created_by', 'name', 'kind', 'archived_at', 'created_at', 'updated_at'])
+        && data.id == listId
+        && data.family_id == familyId
+        && isValidId(data.created_by)
+        && isReqString(data.name, 1, 120)
+        && (data.kind in ['weekly', 'household', 'travel', 'celebration', 'custom'])
+        && (data.get('archived_at', null) == null || data.archived_at is timestamp)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidGroceryItem(data, familyId, itemId) {
+      return data.keys().hasAll(['id', 'family_id', 'list_id', 'created_by', 'name', 'is_checked', 'sort_order', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'list_id', 'created_by', 'name', 'quantity', 'note', 'category', 'assigned_member_id', 'is_checked', 'checked_at', 'checked_by_member_id', 'sort_order', 'created_at', 'updated_at'])
+        && data.id == itemId
+        && data.family_id == familyId
+        && isValidId(data.list_id)
+        && isValidId(data.created_by)
+        && isReqString(data.name, 1, 120)
+        && isOptString(data.get('quantity', ''), 120)
+        && isOptString(data.get('note', ''), 1000)
+        && isOptString(data.get('category', ''), 80)
+        && (data.get('assigned_member_id', null) == null || isValidId(data.assigned_member_id))
+        && data.is_checked is bool
+        && (data.get('checked_at', null) == null || data.checked_at is timestamp)
+        && (data.get('checked_by_member_id', null) == null || isValidId(data.checked_by_member_id))
+        && (data.sort_order is number && data.sort_order >= 0 && data.sort_order <= 1000000)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidLocationSetting(data, familyId, memberId) {
+      return data.keys().hasAll(['member_id', 'family_id', 'user_id', 'state', 'audience', 'history_enabled', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'state', 'audience', 'paused_until', 'history_enabled', 'created_at', 'updated_at'])
+        && data.member_id == memberId
+        && data.family_id == familyId
+        && isValidId(data.user_id)
+        && (data.state in ['off', 'sharing', 'paused'])
+        && (data.audience in ['family', 'adults', 'guardians'])
+        && isIsoOpt(data.get('paused_until', null))
+        && data.history_enabled is bool
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidMemberLocation(data, familyId, memberId) {
+      return data.keys().hasAll(['member_id', 'family_id', 'user_id', 'lat', 'lng', 'accuracy_m', 'audience', 'updated_at'])
+        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'lat', 'lng', 'accuracy_m', 'speed_mps', 'audience', 'updated_at'])
+        && data.member_id == memberId
+        && data.family_id == familyId
+        && isValidId(data.user_id)
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.accuracy_m is number && data.accuracy_m > 0 && data.accuracy_m <= 5000
+        && (data.get('speed_mps', null) == null || (data.speed_mps is number && data.speed_mps >= 0 && data.speed_mps <= 100))
+        && (data.audience in ['family', 'adults', 'guardians'])
+        && data.updated_at is timestamp;
+    }
+
+    function isValidTrip(data, familyId, tripId) {
+      return data.keys().hasAll(['id', 'family_id', 'member_id', 'user_id', 'status', 'started_at', 'start_lat', 'start_lng', 'distance_m', 'max_speed_mps', 'audience', 'created_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'member_id', 'user_id', 'status', 'started_at', 'ended_at', 'start_place_id', 'end_place_id', 'start_lat', 'start_lng', 'end_lat', 'end_lng', 'distance_m', 'duration_s', 'avg_speed_mps', 'max_speed_mps', 'ended_reason', 'audience', 'created_at'])
+        && data.id == tripId
+        && data.family_id == familyId
+        && isValidId(data.member_id)
+        && isValidId(data.user_id)
+        && (data.status in ['active', 'completed'])
+        && isReqString(data.started_at, 4, 40)
+        && isIsoOpt(data.get('ended_at', null))
+        && (data.get('start_place_id', null) == null || isValidId(data.start_place_id))
+        && (data.get('end_place_id', null) == null || isValidId(data.end_place_id))
+        && data.start_lat is number && data.start_lat >= -90 && data.start_lat <= 90
+        && data.start_lng is number && data.start_lng >= -180 && data.start_lng <= 180
+        && (data.get('end_lat', null) == null || (data.end_lat is number && data.end_lat >= -90 && data.end_lat <= 90))
+        && (data.get('end_lng', null) == null || (data.end_lng is number && data.end_lng >= -180 && data.end_lng <= 180))
+        && data.distance_m is number && data.distance_m >= 0 && data.distance_m <= 10000000
+        && (data.get('duration_s', null) == null || (data.duration_s is number && data.duration_s >= 0 && data.duration_s <= 604800))
+        && (data.get('avg_speed_mps', null) == null || (data.avg_speed_mps is number && data.avg_speed_mps >= 0 && data.avg_speed_mps <= 150))
+        && data.max_speed_mps is number && data.max_speed_mps >= 0 && data.max_speed_mps <= 150
+        && isOptString(data.get('ended_reason', null), 40)
+        && (data.audience in ['family', 'adults', 'guardians'])
+        && data.created_at is timestamp;
+    }
+
+    function isValidSavedPlace(data, familyId, placeId) {
+      return data.keys().hasAll(['id', 'family_id', 'created_by', 'name', 'kind', 'lat', 'lng', 'radius_m', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'created_by', 'name', 'kind', 'lat', 'lng', 'radius_m', 'address_text', 'created_at', 'updated_at'])
+        && data.id == placeId
+        && data.family_id == familyId
+        && isValidId(data.created_by)
+        && isReqString(data.name, 1, 60)
+        && (data.kind in ['home', 'school', 'work', 'other'])
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.radius_m is number && data.radius_m >= 50 && data.radius_m <= 500
+        && isOptString(data.get('address_text', ''), 240)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAylaProposal(prop) {
+      return prop == null || (
+        prop is map
+        && prop.keys().hasAll(['kind', 'status', 'record_id', 'data'])
+        && prop.keys().hasOnly(['kind', 'status', 'record_id', 'data'])
+        && (prop.kind in ['event', 'task', 'grocery_item'])
+        && (prop.status in ['pending', 'confirmed', 'cancelled'])
+        && isValidId(prop.record_id)
+        && prop.data is map
+      );
+    }
+
+    function isValidAylaMessage(data, userId, messageId) {
+      return data.keys().hasAll(['id', 'user_id', 'role', 'text', 'proposal', 'safety_notice', 'created_at'])
+        && data.keys().hasOnly(['id', 'user_id', 'role', 'text', 'proposal', 'safety_notice', 'created_at'])
+        && data.id == messageId
+        && data.user_id == userId
+        && (data.role in ['user', 'assistant'])
+        && data.text is string
+        && data.text.size() <= 12000
+        && isValidAylaProposal(data.proposal)
+        && data.safety_notice is bool
+        && data.created_at is timestamp;
+    }
+
+    function isValidAylaUsage(data, familyId, usageId) {
+      return data.keys().hasAll(['id', 'family_id', 'user_id', 'date', 'count', 'updated_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'user_id', 'date', 'count', 'updated_at'])
+        && data.id == usageId
+        && data.family_id == familyId
+        && isValidId(data.user_id)
+        && data.date is string
+        && data.date.size() == 10
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.count is int
+        && data.count >= 1
+        && data.count <= 30
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAuditLog(data, familyId, logId) {
+      return data.keys().hasAll(['id', 'family_id', 'actor_user_id', 'actor_member_id', 'action', 'source', 'target_type', 'target_id', 'created_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'actor_user_id', 'actor_member_id', 'action', 'source', 'target_type', 'target_id', 'detail', 'created_at'])
+        && data.id == logId
+        && data.family_id == familyId
+        && isValidId(data.actor_user_id)
+        && isValidId(data.actor_member_id)
+        && (
+          (
+            (data.action in ['ayla_event_create', 'ayla_task_create', 'ayla_grocery_item_create'])
+            && data.source == 'created via Ayla'
+            && (data.target_type in ['event', 'task', 'grocery_item'])
+          )
+          || (
+            (data.action in ['invite_created', 'invite_used', 'role_changed', 'member_removed'])
+            && data.source == 'account'
+            && (data.target_type in ['invitation', 'member'])
+          )
+          || (
+            data.action == 'sharing_changed'
+            && data.source == 'location'
+            && data.target_type == 'location_setting'
+          )
+          || (
+            data.action == 'ping_sent'
+            && data.source == 'ping'
+            && data.target_type == 'ping'
+          )
+          || (
+            (data.action in [
+              'money_entry_added',
+              'money_bucket_moved',
+              'money_request_decided',
+              'money_allowance_settled',
+              'money_entry_reversed',
+              'money_given_out'
+            ])
+            && data.source == 'money'
+            && (data.target_type in ['money_account', 'money_ledger', 'allowance_rule', 'purchase_request'])
+          )
+          || (
+            (data.action in [
+              'sos_triggered',
+              'sos_cancelled',
+              'sos_resolved',
+              'check_in_created',
+              'place_event_recorded'
+            ])
+            && data.source == 'safety'
+            && (data.target_type in ['sos_event', 'check_in', 'place_event'])
+          )
+        )
+        && (isValidId(data.target_id) || isValidCompositeId(data.target_id))
+        && isOptString(data.get('detail', null), 120)
+        && data.created_at is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Milestone 6: Family Safety Helpers & Schema Validators
+    // -------------------------------------------------------------------------
+    function isMemberSharingNow(familyId, memberId) {
+      return exists(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId))
+        && get(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId)).data.state == 'sharing';
+    }
+
+    function isValidCoordFields(data) {
+      return (
+        data.lat == null && data.lng == null && data.accuracyM == null
+      ) || (
+        data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.accuracyM is number && data.accuracyM >= 0 && data.accuracyM <= 10000
+      );
+    }
+
+    function isValidPhone(val) {
+      return val is string
+        && val.size() >= 3
+        && val.size() <= 30
+        && val.matches('^[+0-9()\\-\\s]{3,30}$');
+    }
+
+    function isValidSosEvent(data) {
+      return data.keys().hasAll(['memberId', 'senderRole', 'audienceScope', 'state', 'lat', 'lng', 'accuracyM', 'note', 'recipientMemberIds', 'createdAt', 'resolvedAt', 'resolvedBy'])
+        && data.keys().hasOnly(['memberId', 'senderRole', 'audienceScope', 'state', 'lat', 'lng', 'accuracyM', 'note', 'recipientMemberIds', 'createdAt', 'resolvedAt', 'resolvedBy'])
+        && isValidId(data.memberId)
+        && (data.senderRole in ['owner', 'adult', 'teen', 'child'])
+        && (data.audienceScope in ['guardians', 'adults'])
+        && (data.state in ['active', 'resolved', 'cancelled'])
+        && isValidCoordFields(data)
+        && data.note is string && data.note.size() <= 200
+        && data.recipientMemberIds is list && data.recipientMemberIds.size() <= 25
+        && data.createdAt is timestamp
+        && (data.resolvedAt == null || data.resolvedAt is timestamp)
+        && (data.resolvedBy == null || isValidId(data.resolvedBy));
+    }
+
+    function canReceiveSosFrom(familyId, recipientMemberId, senderMemberId, senderRole) {
+      return isValidId(recipientMemberId)
+        && recipientMemberId != senderMemberId
+        && exists(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId))
+        && get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.status == 'active'
+        && (
+          (
+            (senderRole in ['child', 'teen'])
+            && (
+              get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role == 'owner'
+              || exists(/databases/$(database)/documents/families/$(familyId)/guardians/$(recipientMemberId + '_' + senderMemberId))
+            )
+          )
+          || (
+            (senderRole in ['owner', 'adult'])
+            && (get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role in ['owner', 'adult'])
+          )
+        );
+    }
+
+    function canRecipientViewAudience(familyId, recipientMemberId, subjectMemberId, audience) {
+      return isValidId(recipientMemberId)
+        && recipientMemberId != subjectMemberId
+        && exists(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId))
+        && get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.status == 'active'
+        && (
+          (
+            audience == 'family'
+            && (get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role in ['owner', 'adult', 'teen', 'child'])
+          )
+          || (
+            audience == 'adults'
+            && (get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role in ['owner', 'adult'])
+          )
+          || (
+            audience == 'guardians'
+            && (
+              get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role == 'owner'
+              || exists(/databases/$(database)/documents/families/$(familyId)/guardians/$(recipientMemberId + '_' + subjectMemberId))
+            )
+          )
+        );
+    }
+
+    function isValidSosRateLimit(data, memberId) {
+      return data.keys().hasAll(['memberId', 'windowStart', 'count', 'lastSosId', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'windowStart', 'count', 'lastSosId', 'updatedAt'])
+        && data.memberId == memberId
+        && data.windowStart is timestamp
+        && data.count is int && data.count >= 1 && data.count <= 3
+        && isValidId(data.lastSosId)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSosReceipt(data, receiptId) {
+      return data.keys().hasAll(['sosId', 'memberId', 'sosMemberId', 'seenAt'])
+        && data.keys().hasOnly(['sosId', 'memberId', 'sosMemberId', 'seenAt'])
+        && isValidId(data.sosId)
+        && isValidId(data.memberId)
+        && isValidId(data.sosMemberId)
+        && receiptId == (data.sosId + '_' + data.memberId)
+        && data.seenAt is timestamp;
+    }
+
+    function isValidCheckIn(data, familyId) {
+      return data.keys().hasAll(['memberId', 'placeId', 'lat', 'lng', 'accuracyM', 'note', 'audience', 'createdAt'])
+        && data.keys().hasOnly(['memberId', 'placeId', 'lat', 'lng', 'accuracyM', 'note', 'audience', 'createdAt'])
+        && isValidId(data.memberId)
+        && (data.placeId == null || (isValidId(data.placeId) && exists(/databases/$(database)/documents/families/$(familyId)/savedPlaces/$(data.placeId))))
+        && isValidCoordFields(data)
+        && data.note is string && data.note.size() <= 100
+        && (data.audience in ['family', 'adults', 'guardians'])
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPlacePresence(data, familyId, presenceId) {
+      return data.keys().hasAll(['memberId', 'placeId', 'status', 'lastTransitionAt', 'lastEventId', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'placeId', 'status', 'lastTransitionAt', 'lastEventId', 'updatedAt'])
+        && isValidId(data.memberId)
+        && isValidId(data.placeId)
+        && presenceId == (data.memberId + '_' + data.placeId)
+        && exists(/databases/$(database)/documents/families/$(familyId)/savedPlaces/$(data.placeId))
+        && (data.status in ['inside', 'outside'])
+        && (data.lastTransitionAt == null || data.lastTransitionAt is timestamp)
+        && (data.lastEventId == null || isValidId(data.lastEventId))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlaceEvent(data, familyId) {
+      return data.keys().hasAll(['memberId', 'placeId', 'kind', 'audience', 'occurredAt'])
+        && data.keys().hasOnly(['memberId', 'placeId', 'kind', 'audience', 'occurredAt'])
+        && isValidId(data.memberId)
+        && isValidId(data.placeId)
+        && exists(/databases/$(database)/documents/families/$(familyId)/savedPlaces/$(data.placeId))
+        && (data.kind in ['arrived', 'left'])
+        && (data.audience in ['family', 'adults', 'guardians'])
+        && data.occurredAt is timestamp;
+    }
+
+    function isValidSafetyAlert(data) {
+      return data.keys().hasAll(['kind', 'subjectMemberId', 'placeId', 'sosId', 'checkInId', 'placeEventId', 'note', 'recipientMemberIds', 'createdAt'])
+        && data.keys().hasOnly(['kind', 'subjectMemberId', 'placeId', 'sosId', 'checkInId', 'placeEventId', 'note', 'recipientMemberIds', 'createdAt'])
+        && (data.kind in ['sos', 'arrived', 'left', 'checked_in'])
+        && isValidId(data.subjectMemberId)
+        && (data.placeId == null || isValidId(data.placeId))
+        && (data.sosId == null || isValidId(data.sosId))
+        && (data.checkInId == null || isValidId(data.checkInId))
+        && (data.placeEventId == null || isValidId(data.placeEventId))
+        && data.note is string && data.note.size() <= 200
+        && data.recipientMemberIds is list && data.recipientMemberIds.size() <= 25
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAlertRecipient(data, memberId) {
+      return data.keys().hasAll(['memberId', 'readAt'])
+        && data.keys().hasOnly(['memberId', 'readAt'])
+        && data.memberId == memberId
+        && (data.readAt == null || data.readAt is timestamp);
+    }
+
+    function isValidAlertPreferences(data, memberId) {
+      return data.keys().hasAll(['memberId', 'sosEnabled', 'checkInsEnabled', 'placeAlertsEnabled', 'perPlace', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'sosEnabled', 'checkInsEnabled', 'placeAlertsEnabled', 'perPlace', 'updatedAt'])
+        && data.memberId == memberId
+        && data.sosEnabled is bool
+        && data.checkInsEnabled is bool
+        && data.placeAlertsEnabled is bool
+        && data.perPlace is map && data.perPlace.size() <= 50
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmergencyContact(data) {
+      return data.keys().hasAll(['name', 'relation', 'phone', 'memberVisibility', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'relation', 'phone', 'memberVisibility', 'createdBy', 'createdAt', 'updatedAt'])
+        && isReqString(data.name, 1, 80)
+        && data.relation is string && data.relation.size() <= 60
+        && isValidPhone(data.phone)
+        && (data.memberVisibility in ['family', 'adults_only'])
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmergencyInfo(data, memberId) {
+      return data.keys().hasAll(['memberId', 'bloodType', 'allergies', 'medications', 'doctor', 'notes', 'phone', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'bloodType', 'allergies', 'medications', 'doctor', 'notes', 'phone', 'updatedBy', 'updatedAt'])
+        && data.memberId == memberId
+        && (data.bloodType == null || (data.bloodType in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']))
+        && data.allergies is string && data.allergies.size() <= 300
+        && data.medications is string && data.medications.size() <= 300
+        && data.doctor is string && data.doctor.size() <= 160
+        && data.notes is string && data.notes.size() <= 400
+        && (data.phone == null || isValidPhone(data.phone))
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Milestone 5: Children's My Money Validators & Atomic Coupling Helpers
+    // -------------------------------------------------------------------------
+    function pad2(n) {
+      return n < 10 ? ('0' + string(n)) : string(n);
+    }
+
+    function currentYearMonth(ts) {
+      return string(ts.year()) + '-' + pad2(ts.month());
+    }
+
+    function maxCurrentYearWeek(ts) {
+      let w = int((ts.dayOfYear() + 6) / 7) + 1;
+      return string(ts.year()) + '-W' + pad2(w > 53 ? 53 : w);
+    }
+
+    function isValidMoneyPeriodForNow(frequency, period, ts) {
+      return (
+        frequency == 'monthly'
+        && period.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && period <= currentYearMonth(ts)
+      ) || (
+        frequency == 'weekly'
+        && period.matches('^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$')
+        && (
+          period <= maxCurrentYearWeek(ts)
+          || (ts.month() == 12 && ts.day() >= 29 && period == (string(ts.year() + 1) + '-W01'))
+        )
+      );
+    }
+
+    function calcAllowanceBucketMinor(total, split, bucket) {
+      let spendBase = int((total * split.spendPct) / 100);
+      let saveBase = int((total * split.savePct) / 100);
+      let giveBase = int((total * split.givePct) / 100);
+      let rem = total - (spendBase + saveBase + giveBase);
+      return bucket == 'spend'
+        ? (split.spendPct > 0 ? spendBase + rem : 0)
+        : (
+          bucket == 'save'
+            ? (split.spendPct == 0 && split.savePct > 0 ? saveBase + rem : saveBase)
+            : (split.spendPct == 0 && split.savePct == 0 ? giveBase + rem : giveBase)
+        );
+    }
+
+    function isValidMoneyAccount(data) {
+      return data.keys().hasAll(['currency', 'spendMinor', 'saveMinor', 'giveMinor', 'lastLedgerIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['currency', 'spendMinor', 'saveMinor', 'giveMinor', 'lastLedgerIds', 'createdAt', 'updatedAt'])
+        && data.currency == 'AZN'
+        && data.spendMinor is int
+        && data.saveMinor is int
+        && data.giveMinor is int
+        && data.lastLedgerIds is list
+        && data.lastLedgerIds.size() <= 3
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMoneyLedgerEntry(data) {
+      return data.keys().hasAll(['accountMemberId', 'bucket', 'type', 'amountMinor', 'note', 'createdBy', 'createdAt', 'relatedRequestId', 'reversalOf'])
+        && data.keys().hasOnly(['accountMemberId', 'bucket', 'type', 'amountMinor', 'note', 'createdBy', 'createdAt', 'relatedRequestId', 'reversalOf'])
+        && isValidId(data.accountMemberId)
+        && (data.bucket in ['spend', 'save', 'give'])
+        && (data.type in ['allowance', 'bonus', 'chore_reward', 'gift', 'spend', 'transfer_in', 'transfer_out', 'adjustment', 'refund', 'given'])
+        && data.amountMinor is int
+        && data.amountMinor != 0
+        && data.note is string
+        && data.note.size() <= 100
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && (data.relatedRequestId == null || isValidId(data.relatedRequestId))
+        && (data.reversalOf == null || isValidCompositeId(data.reversalOf));
+    }
+
+    function isValidAllowanceRule(data) {
+      return data.keys().hasAll(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
+        && isValidId(data.childMemberId)
+        && data.amountMinor is int
+        && data.amountMinor > 0
+        && (data.frequency in ['weekly', 'monthly'])
+        && (
+          (data.frequency == 'weekly' && data.dayOfWeek is int && data.dayOfWeek >= 1 && data.dayOfWeek <= 7 && data.dayOfMonth == null)
+          || (data.frequency == 'monthly' && data.dayOfMonth is int && data.dayOfMonth >= 1 && data.dayOfMonth <= 31 && data.dayOfWeek == null)
+        )
+        && data.split is map
+        && data.split.keys().hasAll(['spendPct', 'savePct', 'givePct'])
+        && data.split.keys().hasOnly(['spendPct', 'savePct', 'givePct'])
+        && data.split.spendPct is int && data.split.spendPct >= 0 && data.split.spendPct <= 100
+        && data.split.savePct is int && data.split.savePct >= 0 && data.split.savePct <= 100
+        && data.split.givePct is int && data.split.givePct >= 0 && data.split.givePct <= 100
+        && (data.split.spendPct + data.split.savePct + data.split.givePct == 100)
+        && data.active is bool
+        && (data.pausedUntil == null || data.pausedUntil is timestamp)
+        && isValidId(data.createdBy)
+        && (data.lastSettledPeriod == null || (data.lastSettledPeriod is string && data.lastSettledPeriod.size() >= 6 && data.lastSettledPeriod.size() <= 10))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseRequest(data) {
+      return data.keys().hasAll(['childMemberId', 'kind', 'title', 'amountMinor', 'note', 'fromBucket', 'toBucket', 'status', 'decidedBy', 'decisionNote', 'decidedAt', 'createdAt'])
+        && data.keys().hasOnly(['childMemberId', 'kind', 'title', 'amountMinor', 'note', 'fromBucket', 'toBucket', 'status', 'decidedBy', 'decisionNote', 'decidedAt', 'createdAt'])
+        && isValidId(data.childMemberId)
+        && (data.kind in ['purchase', 'bucket_move', 'give_out'])
+        && isReqString(data.title, 1, 80)
+        && data.amountMinor is int
+        && data.amountMinor > 0
+        && data.note is string
+        && data.note.size() <= 200
+        && (
+          (data.kind == 'purchase' && (data.fromBucket == null || data.fromBucket == 'spend') && data.toBucket == null)
+          || (data.kind == 'give_out' && data.fromBucket == 'give' && data.toBucket == null)
+          || (data.kind == 'bucket_move' && (data.fromBucket in ['save', 'give']) && (data.toBucket in ['spend', 'save', 'give']) && data.fromBucket != data.toBucket)
+        )
+        && (data.status in ['pending', 'approved', 'declined', 'cancelled'])
+        && (data.decidedBy == null || isValidId(data.decidedBy))
+        && isOptString(data.decisionNote, 200)
+        && (data.decidedAt == null || data.decidedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSavingsGoal(data) {
+      return data.keys().hasAll(['childMemberId', 'title', 'targetMinor', 'savedMinor', 'bucket', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['childMemberId', 'title', 'targetMinor', 'savedMinor', 'bucket', 'createdAt', 'updatedAt'])
+        && isValidId(data.childMemberId)
+        && isReqString(data.title, 1, 80)
+        && data.targetMinor is int
+        && data.targetMinor > 0
+        && data.savedMinor is int
+        && data.savedMinor >= 0
+        && (data.bucket in ['save', 'give'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function moneyAccountPath(familyId, childMemberId) {
+      return /databases/$(database)/documents/families/$(familyId)/moneyAccounts/$(childMemberId);
+    }
+
+    function moneyLedgerPath(familyId, entryId) {
+      return /databases/$(database)/documents/families/$(familyId)/moneyLedger/$(entryId);
+    }
+
+    function allowanceRulePath(familyId, ruleId) {
+      return /databases/$(database)/documents/families/$(familyId)/allowanceRules/$(ruleId);
+    }
+
+    function purchaseRequestPath(familyId, requestId) {
+      return /databases/$(database)/documents/families/$(familyId)/purchaseRequests/$(requestId);
+    }
+
+    function isNewLedgerEntryInBatch(familyId, entryId, childMemberId) {
+      return isValidCompositeId(entryId)
+        && !exists(moneyLedgerPath(familyId, entryId))
+        && existsAfter(moneyLedgerPath(familyId, entryId))
+        && getAfter(moneyLedgerPath(familyId, entryId)).data.accountMemberId == childMemberId
+        && getAfter(moneyLedgerPath(familyId, entryId)).data.createdAt == request.time;
+    }
+
+    function ledgerDeltaForBucket(familyId, entryId, bucket) {
+      return getAfter(moneyLedgerPath(familyId, entryId)).data.bucket == bucket
+        ? getAfter(moneyLedgerPath(familyId, entryId)).data.amountMinor
+        : 0;
+    }
+
+    function accountBalancesMatchBatchLedger(familyId, childMemberId, beforeSpend, beforeSave, beforeGive, afterData) {
+      let ids = afterData.lastLedgerIds;
+      let dSpend = afterData.spendMinor - beforeSpend;
+      let dSave = afterData.saveMinor - beforeSave;
+      let dGive = afterData.giveMinor - beforeGive;
+      let nonNeg = afterData.spendMinor >= 0 && afterData.saveMinor >= 0 && afterData.giveMinor >= 0;
+      return (
+        ids.size() == 1
+        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
+        && dSpend == ledgerDeltaForBucket(familyId, ids[0], 'spend')
+        && dSave == ledgerDeltaForBucket(familyId, ids[0], 'save')
+        && dGive == ledgerDeltaForBucket(familyId, ids[0], 'give')
+        && (
+          nonNeg
+          || (isFamilyOwner(familyId) && getAfter(moneyLedgerPath(familyId, ids[0])).data.type == 'adjustment')
+        )
+      ) || (
+        ids.size() == 2
+        && ids[0] != ids[1]
+        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
+        && isNewLedgerEntryInBatch(familyId, ids[1], childMemberId)
+        && dSpend == (ledgerDeltaForBucket(familyId, ids[0], 'spend') + ledgerDeltaForBucket(familyId, ids[1], 'spend'))
+        && dSave == (ledgerDeltaForBucket(familyId, ids[0], 'save') + ledgerDeltaForBucket(familyId, ids[1], 'save'))
+        && dGive == (ledgerDeltaForBucket(familyId, ids[0], 'give') + ledgerDeltaForBucket(familyId, ids[1], 'give'))
+        && nonNeg
+      ) || (
+        ids.size() == 3
+        && ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2]
+        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
+        && isNewLedgerEntryInBatch(familyId, ids[1], childMemberId)
+        && isNewLedgerEntryInBatch(familyId, ids[2], childMemberId)
+        && dSpend == (
+          ledgerDeltaForBucket(familyId, ids[0], 'spend')
+          + ledgerDeltaForBucket(familyId, ids[1], 'spend')
+          + ledgerDeltaForBucket(familyId, ids[2], 'spend')
+        )
+        && dSave == (
+          ledgerDeltaForBucket(familyId, ids[0], 'save')
+          + ledgerDeltaForBucket(familyId, ids[1], 'save')
+          + ledgerDeltaForBucket(familyId, ids[2], 'save')
+        )
+        && dGive == (
+          ledgerDeltaForBucket(familyId, ids[0], 'give')
+          + ledgerDeltaForBucket(familyId, ids[1], 'give')
+          + ledgerDeltaForBucket(familyId, ids[2], 'give')
+        )
+        && nonNeg
+      );
+    }
+
+    function isValidDeterministicAllowanceLedger(familyId, entryId, data) {
+      let parts = entryId.split('_');
+      return parts.size() == 3
+        && isValidId(parts[0])
+        && parts[2] == data.bucket
+        && data.type == 'allowance'
+        && data.relatedRequestId == null
+        && data.reversalOf == null
+        && exists(allowanceRulePath(familyId, parts[0]))
+        && existsAfter(allowanceRulePath(familyId, parts[0]))
+        && get(allowanceRulePath(familyId, parts[0])).data.active == true
+        && (
+          get(allowanceRulePath(familyId, parts[0])).data.pausedUntil == null
+          || get(allowanceRulePath(familyId, parts[0])).data.pausedUntil <= request.time
+        )
+        && get(allowanceRulePath(familyId, parts[0])).data.childMemberId == data.accountMemberId
+        && getAfter(allowanceRulePath(familyId, parts[0])).data.lastSettledPeriod == parts[1]
+        && getAfter(allowanceRulePath(familyId, parts[0])).data.updatedAt == request.time
+        && (
+          get(allowanceRulePath(familyId, parts[0])).data.lastSettledPeriod == null
+          || parts[1] > get(allowanceRulePath(familyId, parts[0])).data.lastSettledPeriod
+        )
+        && isValidMoneyPeriodForNow(
+          get(allowanceRulePath(familyId, parts[0])).data.frequency,
+          parts[1],
+          request.time
+        )
+        && data.amountMinor > 0
+        && data.amountMinor == calcAllowanceBucketMinor(
+          get(allowanceRulePath(familyId, parts[0])).data.amountMinor,
+          get(allowanceRulePath(familyId, parts[0])).data.split,
+          data.bucket
+        );
+    }
+
+    function isValidBucketTransferLedger(familyId, entryId, data) {
+      let accAfter = getAfter(moneyAccountPath(familyId, data.accountMemberId)).data;
+      return (data.type in ['transfer_out', 'transfer_in'])
+        && data.reversalOf == null
+        && accAfter.lastLedgerIds.size() == 2
+        && accAfter.lastLedgerIds[0] != accAfter.lastLedgerIds[1]
+        && (
+          (data.type == 'transfer_out' && entryId == accAfter.lastLedgerIds[0] && data.amountMinor < 0)
+          || (data.type == 'transfer_in' && entryId == accAfter.lastLedgerIds[1] && data.amountMinor > 0)
+        )
+        && existsAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0]))
+        && existsAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1]))
+        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.type == 'transfer_out'
+        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.type == 'transfer_in'
+        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.accountMemberId == data.accountMemberId
+        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.accountMemberId == data.accountMemberId
+        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.bucket
+          != getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.bucket
+        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.amountMinor
+          == -getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.amountMinor
+        && (
+          isFamilyAdult(familyId)
+          || (
+            data.accountMemberId == myMemberId(familyId)
+            && data.relatedRequestId == null
+            && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.bucket == 'spend'
+            && (getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.bucket in ['save', 'give'])
+          )
+        );
+    }
+
+    function isValidReversalLedger(familyId, entryId, data) {
+      return isFamilyAdult(familyId)
+        && data.reversalOf != null
+        && entryId == ('rev_' + data.reversalOf)
+        && data.type == 'adjustment'
+        && data.relatedRequestId == null
+        && exists(moneyLedgerPath(familyId, data.reversalOf))
+        && get(moneyLedgerPath(familyId, data.reversalOf)).data.reversalOf == null
+        && data.accountMemberId == get(moneyLedgerPath(familyId, data.reversalOf)).data.accountMemberId
+        && data.bucket == get(moneyLedgerPath(familyId, data.reversalOf)).data.bucket
+        && data.amountMinor == -get(moneyLedgerPath(familyId, data.reversalOf)).data.amountMinor;
+    }
+
+    function allowanceSettlementBucketPresent(familyId, ruleId, period, ruleData, bucket) {
+      let expected = calcAllowanceBucketMinor(ruleData.amountMinor, ruleData.split, bucket);
+      let entryId = ruleId + '_' + period + '_' + bucket;
+      return expected == 0
+        || (
+          !exists(moneyLedgerPath(familyId, entryId))
+          && existsAfter(moneyLedgerPath(familyId, entryId))
+          && getAfter(moneyLedgerPath(familyId, entryId)).data.amountMinor == expected
+          && getAfter(moneyLedgerPath(familyId, entryId)).data.type == 'allowance'
+        );
+    }
+
+    function isValidPing(data) {
+      return data.keys().hasAll(['fromMemberId', 'toMemberId', 'type', 'createdAt', 'seenAt'])
+        && data.keys().hasOnly(['fromMemberId', 'toMemberId', 'type', 'createdAt', 'seenAt'])
+        && isValidId(data.fromMemberId)
+        && isValidId(data.toMemberId)
+        && data.fromMemberId != data.toMemberId
+        && (data.type in ['thinking_of_you', 'call_me', 'are_you_ok', 'arrived_safely', 'slow_down', 'snowball'])
+        && data.createdAt is timestamp
+        && (data.seenAt == null || data.seenAt is timestamp);
+    }
+
+    function canSendPing(familyId, fromMemberId, toMemberId, pingType) {
+      let targetPath = /databases/$(database)/documents/families/$(familyId)/members/$(toMemberId);
+      return exists(targetPath)
+        && get(targetPath).data.status == 'active'
+        && (
+          isFamilyAdult(familyId)
+          || (
+            (pingType in ['thinking_of_you', 'call_me', 'snowball'])
+            && (
+              (get(targetPath).data.role in ['owner', 'adult'])
+              || exists(/databases/$(database)/documents/families/$(familyId)/guardians/$(toMemberId + '_' + fromMemberId))
+            )
+          )
+        );
+    }
+
+    function isValidPingRateLimit(data, memberId) {
+      return data.keys().hasAll(['memberId', 'windowStart', 'count', 'lastPingId', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'windowStart', 'count', 'lastPingId', 'updatedAt'])
+        && data.memberId == memberId
+        && data.windowStart is timestamp
+        && data.count is int
+        && data.count >= 1
+        && data.count <= 20
+        && isValidId(data.lastPingId)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPingCooldown(data, pairId) {
+      return data.keys().hasAll(['fromMemberId', 'toMemberId', 'lastSentAt', 'lastPingId'])
+        && data.keys().hasOnly(['fromMemberId', 'toMemberId', 'lastSentAt', 'lastPingId'])
+        && isValidId(data.fromMemberId)
+        && isValidId(data.toMemberId)
+        && data.fromMemberId != data.toMemberId
+        && pairId == (data.fromMemberId + '_' + data.toMemberId)
+        && data.lastSentAt is timestamp
+        && isValidId(data.lastPingId);
+    }
+
+    function isValidPingSettings(data, memberId) {
+      return data.keys().hasAll(['memberId', 'muteAll', 'mutedMemberIds', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'muteAll', 'mutedMemberIds', 'updatedAt'])
+        && data.memberId == memberId
+        && data.muteAll is bool
+        && data.mutedMemberIds is list
+        && data.mutedMemberIds.size() <= 100
+        && (data.mutedMemberIds.size() == 0 || isValidId(data.mutedMemberIds[0]))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInviteBeforeUse(invData, familyId, memberId, role) {
+      return invData.family_id == familyId
+        && invData.member_id == memberId
+        && invData.role == role
+        && invData.get('used_at', null) == null
+        && invData.get('revoked_at', null) == null
+        && invData.expires_at > request.time;
+    }
+
+    function isValidInviteAcceptanceIndex(familyId, userId, data) {
+      let codePath = /databases/$(database)/documents/inviteCodes/$(data.invite_code);
+      return data.role != 'owner'
+        && data.get('invite_code', null) != null
+        && exists(codePath)
+        && isValidInviteBeforeUse(get(codePath).data, familyId, data.member_id, data.role)
+        && getAfter(codePath).data.used_by == userId
+        && getAfter(codePath).data.used_at == request.time;
+    }
+
+    function isValidMemberIndexAfterAccept(familyId, uid, memberId) {
+      return existsAfter(memberIndexPath(familyId, uid))
+        && getAfter(memberIndexPath(familyId, uid)).data.member_id == memberId
+        && getAfter(memberIndexPath(familyId, uid)).data.status == 'active';
+    }
+
+    function isValidInviteCodeAfterAccept(familyId, uid, memberId, role) {
+      return existsAfter(memberIndexPath(familyId, uid))
+        && getAfter(memberIndexPath(familyId, uid)).data.role == role
+        && getAfter(memberIndexPath(familyId, uid)).data.member_id == memberId
+        && getAfter(memberIndexPath(familyId, uid)).data.status == 'active';
+    }
+
+    // =========================================================================
+    // 1. Private User Profiles & Preferences (Strict Owner-Only PII)
+    // =========================================================================
+    match /profiles/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidProfile(request.resource.data, userId)
+        && request.resource.data.get('family_id', null) == null
+        && request.resource.data.created_at == request.time
+        && request.resource.data.updated_at == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidProfile(request.resource.data, userId)
+        && unchangedFields(['id', 'created_at'])
+        && request.resource.data.updated_at == request.time
+        && (
+          unchangedFields(['family_id'])
+          || (
+            request.resource.data.family_id != null
+            && existsAfter(memberIndexPath(request.resource.data.family_id, userId))
+            && getAfter(memberIndexPath(request.resource.data.family_id, userId)).data.status == 'active'
+          )
+          || (
+            request.resource.data.family_id == null
+            && resource.data.family_id != null
+            && (
+              !existsAfter(memberIndexPath(resource.data.family_id, userId))
+              || getAfter(memberIndexPath(resource.data.family_id, userId)).data.status == 'removed'
+            )
+          )
+        );
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // Private Per-User Ayla Chat History (/profiles/{userId}/aylaMessages/{messageId})
+      // -----------------------------------------------------------------------
+      match /aylaMessages/{messageId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && isValidAylaMessage(request.resource.data, userId, messageId)
+          && request.resource.data.created_at == request.time;
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && isValidAylaMessage(request.resource.data, userId, messageId)
+          && onlyChangedFields(['proposal'])
+          && unchangedFields(['id', 'user_id', 'role', 'text', 'safety_notice', 'created_at']);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(messageId);
+      }
+    }
+
+    match /user_preferences/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPreferences(request.resource.data, userId)
+        && request.resource.data.created_at == request.time
+        && request.resource.data.updated_at == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPreferences(request.resource.data, userId)
+        && unchangedFields(['user_id', 'created_at'])
+        && request.resource.data.updated_at == request.time;
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 2. Capability-Keyed Invitation Lookup (No Global Listing)
+    // =========================================================================
+    match /inviteCodes/{code} {
+      allow get: if isVerifiedUser() && isValidCode(code);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidCode(code)
+        && isValidInviteCode(request.resource.data, code)
+        && request.resource.data.created_by == request.auth.uid
+        && isFamilyOwner(request.resource.data.family_id)
+        && request.resource.data.get('used_at', null) == null
+        && request.resource.data.get('used_by', null) == null
+        && request.resource.data.get('revoked_at', null) == null
+        && request.resource.data.expires_at > request.time
+        && request.resource.data.created_at == request.time
+        && existsAfter(/databases/$(database)/documents/families/$(request.resource.data.family_id)/invitations/$(request.resource.data.invite_id))
+        && existsAfter(/databases/$(database)/documents/families/$(request.resource.data.family_id)/members/$(request.resource.data.member_id));
+
+      allow update: if isVerifiedUser()
+        && isValidCode(code)
+        && isValidInviteCode(request.resource.data, code)
+        && resource.data.get('used_at', null) == null
+        && resource.data.get('revoked_at', null) == null
+        && (
+          // Path A: Family owner revokes invitation
+          (
+            onlyChangedFields(['revoked_at'])
+            && request.resource.data.revoked_at == request.time
+            && isFamilyOwner(resource.data.family_id)
+          )
+          // Path B: Invited user accepts invitation atomically
+          || (
+            resource.data.expires_at > request.time
+            && onlyChangedFields(['used_at', 'used_by'])
+            && request.resource.data.used_at == request.time
+            && request.resource.data.used_by == request.auth.uid
+            && isValidInviteCodeAfterAccept(resource.data.family_id, request.auth.uid, resource.data.member_id, resource.data.role)
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 3. Family Workspace & Membership Subcollections
+    // =========================================================================
+    match /families/{familyId} {
+      allow get: if isFamilyMember(familyId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(familyId)
+        && isValidFamily(request.resource.data, familyId)
+        && request.resource.data.created_by == request.auth.uid
+        && request.resource.data.created_at == request.time
+        && request.resource.data.updated_at == request.time
+        && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.get('family_id', null) == null
+        && existsAfter(memberIndexPath(familyId, request.auth.uid))
+        && getAfter(memberIndexPath(familyId, request.auth.uid)).data.role == 'owner'
+        && getAfter(memberIndexPath(familyId, request.auth.uid)).data.status == 'active';
+
+      allow update: if isFamilyOwner(familyId)
+        && isValidFamily(request.resource.data, familyId)
+        && onlyChangedFields(['name', 'updated_at'])
+        && request.resource.data.updated_at == request.time;
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // Membership Index (/families/{familyId}/memberByUid/{userId})
+      // -----------------------------------------------------------------------
+      match /memberByUid/{userId} {
+        allow get: if isOwner(userId) || isFamilyMember(familyId);
+        allow list: if isFamilyMember(familyId);
+
+        allow create: if isOwner(userId)
+          && isValidId(familyId)
+          && isValidId(userId)
+          && isValidMemberIndex(request.resource.data, familyId, userId)
+          && request.resource.data.status == 'active'
+          && request.resource.data.updated_at == request.time
+          && get(/databases/$(database)/documents/profiles/$(userId)).data.get('family_id', null) == null
+          && (
+            // Case 1: Creating a brand-new family as owner
+            (
+              request.resource.data.role == 'owner'
+              && request.resource.data.member_id == userId
+              && !exists(/databases/$(database)/documents/families/$(familyId))
+              && existsAfter(/databases/$(database)/documents/families/$(familyId))
+              && getAfter(/databases/$(database)/documents/families/$(familyId)).data.created_by == userId
+            )
+            // Case 2: Accepting a valid, unrevoked, unexpired invite code
+            || isValidInviteAcceptanceIndex(familyId, userId, request.resource.data)
+          );
+
+        allow update: if isFamilyOwner(familyId)
+          && isValidId(userId)
+          && isValidMemberIndex(request.resource.data, familyId, userId)
+          && resource.data.role != 'owner'
+          && resource.data.status == 'active'
+          && (request.resource.data.role in ['adult', 'teen', 'child'])
+          && onlyChangedFields(['role', 'updated_at'])
+          && unchangedFields(['user_id', 'family_id', 'member_id', 'status', 'invite_code'])
+          && request.resource.data.updated_at == request.time;
+
+        allow delete: if isFamilyMember(familyId)
+          && isValidId(userId)
+          && resource.data.role != 'owner'
+          && (isOwner(userId) || isFamilyOwner(familyId));
+      }
+
+      // -----------------------------------------------------------------------
+      // Family Members (/families/{familyId}/members/{memberId})
+      // -----------------------------------------------------------------------
+      match /members/{memberId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(memberId)
+          && isValidMember(request.resource.data, familyId, memberId)
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time
+          && (
+            // Owner creating themselves as founding member
+            (
+              memberId == request.auth.uid
+              && request.resource.data.user_id == request.auth.uid
+              && request.resource.data.role == 'owner'
+              && request.resource.data.status == 'active'
+              && request.resource.data.joined_at == request.time
+              && !exists(/databases/$(database)/documents/families/$(familyId))
+              && existsAfter(/databases/$(database)/documents/families/$(familyId))
+            )
+            // Owner creating an invited member slot
+            || (
+              isFamilyOwner(familyId)
+              && request.resource.data.get('user_id', null) == null
+              && (request.resource.data.role in ['adult', 'teen', 'child'])
+              && request.resource.data.status == 'invited'
+              && request.resource.data.get('joined_at', null) == null
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(memberId)
+          && isValidMember(request.resource.data, familyId, memberId)
+          && request.resource.data.updated_at == request.time
+          && unchangedFields(['id', 'family_id', 'created_at'])
+          && (
+            // Accept invitation atomically
+            (
+              resource.data.status == 'invited'
+              && resource.data.get('user_id', null) == null
+              && unchangedFields(['role'])
+              && onlyChangedFields(['user_id', 'status', 'joined_at', 'updated_at'])
+              && request.resource.data.user_id == request.auth.uid
+              && request.resource.data.status == 'active'
+              && request.resource.data.joined_at == request.time
+              && isValidMemberIndexAfterAccept(familyId, request.auth.uid, memberId)
+            )
+            // Owner changes a non-owner member's role
+            || (
+              isFamilyOwner(familyId)
+              && resource.data.role != 'owner'
+              && resource.data.status != 'removed'
+              && (request.resource.data.role in ['adult', 'teen', 'child'])
+              && onlyChangedFields(['role', 'updated_at'])
+            )
+            // Owner removes a non-owner member (or invited member)
+            || (
+              isFamilyOwner(familyId)
+              && resource.data.role != 'owner'
+              && unchangedFields(['role'])
+              && onlyChangedFields(['status', 'updated_at'])
+              && request.resource.data.status == 'removed'
+            )
+            // Non-owner leaves family voluntarily
+            || (
+              isFamilyMember(familyId)
+              && resource.data.user_id == request.auth.uid
+              && resource.data.role != 'owner'
+              && unchangedFields(['role'])
+              && onlyChangedFields(['status', 'updated_at'])
+              && request.resource.data.status == 'removed'
+            )
+            // Member updates own display_name snapshot when updating profile
+            || (
+              isFamilyMember(familyId)
+              && resource.data.user_id == request.auth.uid
+              && unchangedFields(['role'])
+              && onlyChangedFields(['display_name', 'updated_at'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Invitations (/families/{familyId}/invitations/{inviteId})
+      // -----------------------------------------------------------------------
+      match /invitations/{inviteId} {
+        allow get, list: if isFamilyOwner(familyId);
+
+        allow create: if isFamilyOwner(familyId)
+          && isValidId(inviteId)
+          && isValidInvitation(request.resource.data, familyId, inviteId)
+          && request.resource.data.created_by == request.auth.uid
+          && request.resource.data.get('used_at', null) == null
+          && request.resource.data.get('revoked_at', null) == null
+          && request.resource.data.expires_at > request.time
+          && request.resource.data.created_at == request.time
+          && existsAfter(/databases/$(database)/documents/inviteCodes/$(request.resource.data.code));
+
+        allow update: if isVerifiedUser()
+          && isValidId(inviteId)
+          && isValidInvitation(request.resource.data, familyId, inviteId)
+          && (
+            (
+              isFamilyOwner(familyId)
+              && resource.data.get('used_at', null) == null
+              && resource.data.get('revoked_at', null) == null
+              && onlyChangedFields(['revoked_at'])
+              && request.resource.data.revoked_at == request.time
+            )
+            || (
+              resource.data.get('used_at', null) == null
+              && resource.data.get('revoked_at', null) == null
+              && resource.data.expires_at > request.time
+              && onlyChangedFields(['used_at'])
+              && request.resource.data.used_at == request.time
+              && getAfter(/databases/$(database)/documents/inviteCodes/$(resource.data.code)).data.used_by == request.auth.uid
+              && getAfter(/databases/$(database)/documents/inviteCodes/$(resource.data.code)).data.used_at == request.time
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Guardian Assignments (/families/{familyId}/guardians/{assignmentId})
+      // -----------------------------------------------------------------------
+      match /guardians/{assignmentId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyOwner(familyId)
+          && isValidCompositeId(assignmentId)
+          && isValidGuardian(request.resource.data, familyId, assignmentId)
+          && request.resource.data.assigned_by == request.auth.uid
+          && request.resource.data.created_at == request.time
+          && exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.guardian_member_id))
+          && (get(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.guardian_member_id)).data.role in ['owner', 'adult'])
+          && exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.child_member_id))
+          && (get(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.child_member_id)).data.role in ['teen', 'child']);
+
+        allow update: if false;
+        allow delete: if isFamilyOwner(familyId)
+          || (
+            isFamilyMember(familyId)
+            && (
+              resource.data.guardian_member_id == myMemberId(familyId)
+              || resource.data.child_member_id == myMemberId(familyId)
+            )
+            && !existsAfter(memberIndexPath(familyId, request.auth.uid))
+          );
+      }
+
+      // -----------------------------------------------------------------------
+      // Guardian Index (/families/{familyId}/guardianByMember/{memberId})
+      // -----------------------------------------------------------------------
+      match /guardianByMember/{memberId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create, update: if isFamilyOwner(familyId)
+          && isValidId(memberId)
+          && isValidGuardianMemberIndex(request.resource.data, familyId, memberId)
+          && request.resource.data.updated_at == request.time;
+
+        allow delete: if isFamilyOwner(familyId)
+          || (isFamilyMember(familyId) && memberId == myMemberId(familyId));
+      }
+
+      // -----------------------------------------------------------------------
+      // Calendar Events (/families/{familyId}/events/{eventId})
+      // -----------------------------------------------------------------------
+      match /events/{eventId} {
+        allow get, list: if isFamilyMember(familyId) && (
+          resource.data.visibility == 'family'
+          || resource.data.created_by == request.auth.uid
+          || myMemberId(familyId) in resource.data.get('participant_member_ids', [])
+        );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(eventId)
+          && isValidEvent(request.resource.data, familyId, eventId)
+          && request.resource.data.created_by == request.auth.uid
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(eventId)
+          && isValidEvent(request.resource.data, familyId, eventId)
+          && unchangedFields(['id', 'family_id', 'created_by', 'created_at'])
+          && request.resource.data.updated_at == request.time
+          && (
+            (
+              isFamilyAdult(familyId)
+              && (
+                resource.data.created_by == request.auth.uid
+                || (isFamilyOwner(familyId) && resource.data.visibility == 'family')
+              )
+            )
+            || (
+              myMemberId(familyId) in resource.data.get('participant_member_ids', [])
+              && onlyChangedFields(['participant_responses', 'updated_at'])
+              && request.resource.data.get('participant_responses', {}).diff(resource.data.get('participant_responses', {})).affectedKeys().hasOnly([myMemberId(familyId)])
+            )
+            || (
+              isFamilyAdult(familyId)
+              && (
+                resource.data.created_by == request.auth.uid
+                || resource.data.visibility == 'family'
+                || myMemberId(familyId) in resource.data.get('participant_member_ids', [])
+              )
+              && onlyChangedFields(['skipped_dates', 'updated_at'])
+            )
+            || (
+              (
+                resource.data.created_by == request.auth.uid
+                || myMemberId(familyId) in resource.data.get('participant_member_ids', [])
+              )
+              && onlyChangedFields(['completions', 'updated_at'])
+            )
+          );
+
+        allow delete: if isFamilyAdult(familyId)
+          && (
+            resource.data.created_by == request.auth.uid
+            || (isFamilyOwner(familyId) && resource.data.visibility == 'family')
+          );
+      }
+
+      // -----------------------------------------------------------------------
+      // Tasks (/families/{familyId}/tasks/{taskId})
+      // -----------------------------------------------------------------------
+      match /tasks/{taskId} {
+        allow get, list: if isFamilyMember(familyId) && (
+          resource.data.visibility == 'family'
+          || resource.data.created_by == request.auth.uid
+          || resource.data.get('assigned_member_id', null) == myMemberId(familyId)
+        );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(taskId)
+          && isValidTask(request.resource.data, familyId, taskId)
+          && request.resource.data.created_by == request.auth.uid
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(taskId)
+          && isValidTask(request.resource.data, familyId, taskId)
+          && unchangedFields(['id', 'family_id', 'created_by', 'created_at'])
+          && request.resource.data.updated_at == request.time
+          && (
+            resource.data.created_by == request.auth.uid
+            || (isFamilyOwner(familyId) && resource.data.visibility == 'family')
+            || (
+              resource.data.get('assigned_member_id', null) == myMemberId(familyId)
+              && onlyChangedFields(['status', 'completed_at', 'completed_by_member_id', 'updated_at'])
+            )
+          );
+
+        allow delete: if isFamilyMember(familyId)
+          && (
+            resource.data.created_by == request.auth.uid
+            || (isFamilyOwner(familyId) && resource.data.visibility == 'family')
+          );
+      }
+
+      // -----------------------------------------------------------------------
+      // Grocery Lists (/families/{familyId}/groceryLists/{listId})
+      // -----------------------------------------------------------------------
+      match /groceryLists/{listId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyAdult(familyId)
+          && isValidId(listId)
+          && isValidGroceryList(request.resource.data, familyId, listId)
+          && request.resource.data.created_by == request.auth.uid
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time;
+
+        allow update: if isFamilyAdult(familyId)
+          && isValidId(listId)
+          && isValidGroceryList(request.resource.data, familyId, listId)
+          && unchangedFields(['id', 'family_id', 'created_by', 'created_at'])
+          && request.resource.data.updated_at == request.time;
+
+        allow delete: if isFamilyAdult(familyId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Grocery Items (/families/{familyId}/groceryItems/{itemId})
+      // -----------------------------------------------------------------------
+      match /groceryItems/{itemId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(itemId)
+          && isValidGroceryItem(request.resource.data, familyId, itemId)
+          && request.resource.data.created_by == request.auth.uid
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(itemId)
+          && isValidGroceryItem(request.resource.data, familyId, itemId)
+          && unchangedFields(['id', 'family_id', 'list_id', 'created_by', 'created_at'])
+          && request.resource.data.updated_at == request.time
+          && (
+            isFamilyAdult(familyId)
+            || (
+              onlyChangedFields(['is_checked', 'checked_at', 'checked_by_member_id', 'updated_at'])
+              && (
+                !request.resource.data.is_checked
+                || request.resource.data.get('checked_by_member_id', null) == myMemberId(familyId)
+              )
+            )
+            || (
+              resource.data.created_by == request.auth.uid
+              && unchangedFields(['sort_order'])
+            )
+          );
+
+        allow delete: if isFamilyAdult(familyId)
+          || (isFamilyMember(familyId) && resource.data.created_by == request.auth.uid);
+      }
+
+      // -----------------------------------------------------------------------
+      // Location Settings (/families/{familyId}/locationSettings/{memberId})
+      // -----------------------------------------------------------------------
+      match /locationSettings/{memberId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && (
+            myMemberId(familyId) == memberId
+            || (isFamilyAdult(familyId) && isGuardianOf(familyId, memberId) && resource == null)
+            || (resource != null && canViewAudience(familyId, memberId, resource.data.audience))
+          );
+        allow list: if isFamilyMember(familyId)
+          && (
+            resource.data.user_id == request.auth.uid
+            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidLocationSetting(request.resource.data, familyId, memberId)
+          && request.resource.data.user_id == request.auth.uid
+          && (
+            request.resource.data.state == 'sharing'
+            || !existsAfter(/databases/$(database)/documents/families/$(familyId)/memberLocations/$(memberId))
+          )
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidLocationSetting(request.resource.data, familyId, memberId)
+          && unchangedFields(['member_id', 'family_id', 'user_id', 'created_at'])
+          && (
+            request.resource.data.state == 'sharing'
+            || !existsAfter(/databases/$(database)/documents/families/$(familyId)/memberLocations/$(memberId))
+          )
+          && request.resource.data.updated_at == request.time;
+
+        allow delete: if isFamilyOwner(familyId)
+          || (isFamilyMember(familyId) && memberId == myMemberId(familyId));
+      }
+
+      // -----------------------------------------------------------------------
+      // Member Live Locations (/families/{familyId}/memberLocations/{memberId})
+      // -----------------------------------------------------------------------
+      match /memberLocations/{memberId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && (
+            myMemberId(familyId) == memberId
+            || (isFamilyAdult(familyId) && isGuardianOf(familyId, memberId) && resource == null)
+            || (resource != null && canViewAudience(familyId, memberId, resource.data.audience))
+          );
+        allow list: if isFamilyMember(familyId)
+          && (
+            resource.data.user_id == request.auth.uid
+            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
+          );
+
+        allow create, update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidMemberLocation(request.resource.data, familyId, memberId)
+          && request.resource.data.user_id == request.auth.uid
+          && exists(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId))
+          && get(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId)).data.state == 'sharing'
+          && request.resource.data.updated_at == request.time;
+
+        allow delete: if isFamilyOwner(familyId)
+          || (isFamilyMember(familyId) && memberId == myMemberId(familyId));
+      }
+
+      // -----------------------------------------------------------------------
+      // Trips History (/families/{familyId}/trips/{tripId})
+      // -----------------------------------------------------------------------
+      match /trips/{tripId} {
+        allow get, list: if isFamilyMember(familyId)
+          && (
+            resource.data.user_id == request.auth.uid
+            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(tripId)
+          && isValidTrip(request.resource.data, familyId, tripId)
+          && request.resource.data.member_id == myMemberId(familyId)
+          && request.resource.data.user_id == request.auth.uid
+          && request.resource.data.created_at == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(tripId)
+          && isValidTrip(request.resource.data, familyId, tripId)
+          && resource.data.member_id == myMemberId(familyId)
+          && resource.data.user_id == request.auth.uid
+          && unchangedFields(['id', 'family_id', 'member_id', 'user_id', 'started_at', 'start_lat', 'start_lng', 'created_at']);
+
+        allow delete: if isFamilyOwner(familyId)
+          || (isFamilyMember(familyId) && resource.data.member_id == myMemberId(familyId));
+      }
+
+      // -----------------------------------------------------------------------
+      // Saved Places (/families/{familyId}/savedPlaces/{placeId})
+      // -----------------------------------------------------------------------
+      match /savedPlaces/{placeId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyAdult(familyId)
+          && isValidId(placeId)
+          && isValidSavedPlace(request.resource.data, familyId, placeId)
+          && request.resource.data.created_by == request.auth.uid
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time;
+
+        allow update: if isFamilyAdult(familyId)
+          && isValidId(placeId)
+          && isValidSavedPlace(request.resource.data, familyId, placeId)
+          && unchangedFields(['id', 'family_id', 'created_by', 'created_at'])
+          && request.resource.data.updated_at == request.time;
+
+        allow delete: if isFamilyAdult(familyId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Ayla Daily Usage Tracking (/families/{familyId}/aylaUsage/{usageId})
+      // -----------------------------------------------------------------------
+      match /aylaUsage/{usageId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyMember(familyId)
+          && isValidCompositeId(usageId)
+          && isValidAylaUsage(request.resource.data, familyId, usageId)
+          && request.resource.data.user_id == request.auth.uid
+          && usageId == request.auth.uid + '_' + request.resource.data.date
+          && request.resource.data.count == 1
+          && request.resource.data.updated_at == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidCompositeId(usageId)
+          && isValidAylaUsage(request.resource.data, familyId, usageId)
+          && resource.data.user_id == request.auth.uid
+          && unchangedFields(['id', 'family_id', 'user_id', 'date'])
+          && request.resource.data.count == resource.data.count + 1
+          && request.resource.data.count <= 30
+          && request.resource.data.updated_at == request.time;
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Family Audit Log (/families/{familyId}/auditLog/{logId})
+      // -----------------------------------------------------------------------
+      match /auditLog/{logId} {
+        allow get, list: if isFamilyOwner(familyId) || isAssignedGuardian(familyId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(logId)
+          && isValidAuditLog(request.resource.data, familyId, logId)
+          && request.resource.data.actor_user_id == request.auth.uid
+          && request.resource.data.created_at == request.time
+          && (
+            (
+              isFamilyMember(familyId)
+              && request.resource.data.actor_member_id == myMemberId(familyId)
+              && (
+                (
+                  request.resource.data.source == 'created via Ayla'
+                  && (request.resource.data.action in ['ayla_event_create', 'ayla_task_create', 'ayla_grocery_item_create'])
+                  && (request.resource.data.target_type in ['event', 'task', 'grocery_item'])
+                )
+                || (
+                  request.resource.data.action == 'invite_created'
+                  && isFamilyOwner(familyId)
+                  && request.resource.data.source == 'account'
+                  && request.resource.data.target_type == 'invitation'
+                )
+                || (
+                  request.resource.data.action == 'role_changed'
+                  && isFamilyOwner(familyId)
+                  && request.resource.data.source == 'account'
+                  && request.resource.data.target_type == 'member'
+                )
+                || (
+                  request.resource.data.action == 'member_removed'
+                  && (isFamilyOwner(familyId) || request.resource.data.target_id == myMemberId(familyId))
+                  && request.resource.data.source == 'account'
+                  && request.resource.data.target_type == 'member'
+                )
+                || (
+                  request.resource.data.action == 'sharing_changed'
+                  && request.resource.data.target_id == myMemberId(familyId)
+                  && request.resource.data.source == 'location'
+                  && request.resource.data.target_type == 'location_setting'
+                )
+                || (
+                  request.resource.data.action == 'ping_sent'
+                  && request.resource.data.source == 'ping'
+                  && request.resource.data.target_type == 'ping'
+                  && existsAfter(/databases/$(database)/documents/families/$(familyId)/pings/$(request.resource.data.target_id))
+                )
+                || (
+                  request.resource.data.source == 'money'
+                  && (
+                    (
+                      isFamilyAdult(familyId)
+                      && (request.resource.data.action in [
+                        'money_entry_added',
+                        'money_bucket_moved',
+                        'money_request_decided',
+                        'money_allowance_settled',
+                        'money_entry_reversed',
+                        'money_given_out'
+                      ])
+                      && (request.resource.data.target_type in ['money_account', 'money_ledger', 'allowance_rule', 'purchase_request'])
+                    )
+                    || (
+                      (request.resource.data.action in ['money_bucket_moved', 'money_allowance_settled'])
+                      && (request.resource.data.target_type in ['money_account', 'allowance_rule'])
+                    )
+                  )
+                )
+                || (
+                  request.resource.data.source == 'safety'
+                  && (
+                    (
+                      (request.resource.data.action in ['sos_triggered', 'sos_cancelled', 'sos_resolved'])
+                      && request.resource.data.target_type == 'sos_event'
+                      && existsAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.target_id))
+                    )
+                    || (
+                      request.resource.data.action == 'check_in_created'
+                      && request.resource.data.target_type == 'check_in'
+                      && existsAfter(/databases/$(database)/documents/families/$(familyId)/checkIns/$(request.resource.data.target_id))
+                    )
+                    || (
+                      request.resource.data.action == 'place_event_recorded'
+                      && request.resource.data.target_type == 'place_event'
+                      && existsAfter(/databases/$(database)/documents/families/$(familyId)/placeEvents/$(request.resource.data.target_id))
+                    )
+                  )
+                )
+              )
+            )
+            || (
+              request.resource.data.action == 'invite_used'
+              && request.resource.data.source == 'account'
+              && request.resource.data.target_type == 'invitation'
+              && existsAfter(memberIndexPath(familyId, request.auth.uid))
+              && getAfter(memberIndexPath(familyId, request.auth.uid)).data.status == 'active'
+              && request.resource.data.actor_member_id == getAfter(memberIndexPath(familyId, request.auth.uid)).data.member_id
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/invitations/$(request.resource.data.target_id)).data.used_at == request.time
+            )
+          );
+
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Family Pings (/families/{familyId}/pings/{pingId})
+      // -----------------------------------------------------------------------
+      match /pings/{pingId} {
+        allow get, list: if isFamilyMember(familyId)
+          && (
+            resource.data.fromMemberId == myMemberId(familyId)
+            || resource.data.toMemberId == myMemberId(familyId)
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(pingId)
+          && isValidPing(request.resource.data)
+          && request.resource.data.fromMemberId == myMemberId(familyId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.seenAt == null
+          && canSendPing(
+            familyId,
+            request.resource.data.fromMemberId,
+            request.resource.data.toMemberId,
+            request.resource.data.type
+          )
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/pingRateLimits/$(request.resource.data.fromMemberId))
+          && getAfter(/databases/$(database)/documents/families/$(familyId)/pingRateLimits/$(request.resource.data.fromMemberId)).data.lastPingId == pingId
+          && getAfter(/databases/$(database)/documents/families/$(familyId)/pingRateLimits/$(request.resource.data.fromMemberId)).data.updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/pingCooldowns/$(request.resource.data.fromMemberId + '_' + request.resource.data.toMemberId))
+          && getAfter(/databases/$(database)/documents/families/$(familyId)/pingCooldowns/$(request.resource.data.fromMemberId + '_' + request.resource.data.toMemberId)).data.lastPingId == pingId
+          && getAfter(/databases/$(database)/documents/families/$(familyId)/pingCooldowns/$(request.resource.data.fromMemberId + '_' + request.resource.data.toMemberId)).data.lastSentAt == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(pingId)
+          && isValidPing(request.resource.data)
+          && resource.data.toMemberId == myMemberId(familyId)
+          && onlyChangedFields(['seenAt'])
+          && resource.data.seenAt == null
+          && request.resource.data.seenAt == request.time;
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Ping Daily Rate Limit (/families/{familyId}/pingRateLimits/{memberId})
+      // -----------------------------------------------------------------------
+      match /pingRateLimits/{memberId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId);
+        allow list: if false;
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidPingRateLimit(request.resource.data, memberId)
+          && request.resource.data.windowStart == request.time
+          && request.resource.data.count == 1
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/pings/$(request.resource.data.lastPingId));
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidPingRateLimit(request.resource.data, memberId)
+          && unchangedFields(['memberId'])
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/pings/$(request.resource.data.lastPingId))
+          && (
+            (
+              request.time >= resource.data.windowStart + duration.value(24, 'h')
+              && request.resource.data.windowStart == request.time
+              && request.resource.data.count == 1
+            )
+            || (
+              request.time < resource.data.windowStart + duration.value(24, 'h')
+              && request.resource.data.windowStart == resource.data.windowStart
+              && request.resource.data.count == resource.data.count + 1
+              && request.resource.data.count <= 20
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Ping Recipient Cooldown (/families/{familyId}/pingCooldowns/{pairId})
+      // -----------------------------------------------------------------------
+      match /pingCooldowns/{pairId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidCompositeId(pairId)
+          && (
+            resource != null
+              ? resource.data.fromMemberId == myMemberId(familyId)
+              : (
+                pairId.size() > myMemberId(familyId).size() + 1
+                && pairId[0:myMemberId(familyId).size() + 1] == myMemberId(familyId) + '_'
+              )
+          );
+        allow list: if false;
+
+        allow create: if isFamilyMember(familyId)
+          && isValidCompositeId(pairId)
+          && isValidPingCooldown(request.resource.data, pairId)
+          && request.resource.data.fromMemberId == myMemberId(familyId)
+          && request.resource.data.lastSentAt == request.time
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/pings/$(request.resource.data.lastPingId));
+
+        allow update: if isFamilyMember(familyId)
+          && isValidCompositeId(pairId)
+          && isValidPingCooldown(request.resource.data, pairId)
+          && resource.data.fromMemberId == myMemberId(familyId)
+          && unchangedFields(['fromMemberId', 'toMemberId'])
+          && request.time >= resource.data.lastSentAt + duration.value(30, 's')
+          && request.resource.data.lastSentAt == request.time
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/pings/$(request.resource.data.lastPingId));
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Ping Mute Settings (/families/{familyId}/pingSettings/{memberId})
+      // -----------------------------------------------------------------------
+      match /pingSettings/{memberId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId);
+        allow list: if false;
+
+        allow create, update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidPingSettings(request.resource.data, memberId)
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Money Accounts (/families/{familyId}/moneyAccounts/{childMemberId})
+      // Strictly coupled via getAfter() to matching moneyLedger entries in the
+      // exact same atomic transaction/batch.
+      // -----------------------------------------------------------------------
+      match /moneyAccounts/{childMemberId} {
+        allow get: if isFamilyAdult(familyId)
+          || (isFamilyMember(familyId) && isValidId(childMemberId) && childMemberId == myMemberId(familyId));
+        allow list: if isFamilyAdult(familyId);
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(childMemberId)
+          && (isFamilyAdult(familyId) || childMemberId == myMemberId(familyId))
+          && isValidMoneyAccount(request.resource.data)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && (
+            (
+              request.resource.data.lastLedgerIds.size() == 0
+              && request.resource.data.spendMinor == 0
+              && request.resource.data.saveMinor == 0
+              && request.resource.data.giveMinor == 0
+            )
+            || (
+              request.resource.data.lastLedgerIds.size() >= 1
+              && accountBalancesMatchBatchLedger(familyId, childMemberId, 0, 0, 0, request.resource.data)
+            )
+          );
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(childMemberId)
+          && (isFamilyAdult(familyId) || childMemberId == myMemberId(familyId))
+          && isValidMoneyAccount(request.resource.data)
+          && unchangedFields(['currency', 'createdAt'])
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.lastLedgerIds.size() >= 1
+          && accountBalancesMatchBatchLedger(
+            familyId,
+            childMemberId,
+            resource.data.spendMinor,
+            resource.data.saveMinor,
+            resource.data.giveMinor,
+            request.resource.data
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Money Ledger (/families/{familyId}/moneyLedger/{entryId})
+      // Append-only: create only when coupled to moneyAccounts in the same batch.
+      // -----------------------------------------------------------------------
+      match /moneyLedger/{entryId} {
+        allow get, list: if isFamilyAdult(familyId)
+          || (isFamilyMember(familyId) && resource.data.accountMemberId == myMemberId(familyId));
+
+        allow create: if isFamilyMember(familyId)
+          && isValidCompositeId(entryId)
+          && isValidMoneyLedgerEntry(request.resource.data)
+          && request.resource.data.createdBy == myMemberId(familyId)
+          && request.resource.data.createdAt == request.time
+          && existsAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId))
+          && getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.updatedAt == request.time
+          && (entryId in getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.lastLedgerIds)
+          && (
+            // 1. Deterministic recurring allowance settlement (adult or own child)
+            (
+              (isFamilyAdult(familyId) || request.resource.data.accountMemberId == myMemberId(familyId))
+              && isValidDeterministicAllowanceLedger(familyId, entryId, request.resource.data)
+            )
+            // 2. Paired bucket transfer (child: own spend -> save/give only; adult: any pair)
+            || isValidBucketTransferLedger(familyId, entryId, request.resource.data)
+            // 3. Adult reversal of a non-reversal entry (deterministic id rev_<entryId>)
+            || isValidReversalLedger(familyId, entryId, request.resource.data)
+            // 4. Adult manual entry or request-approval entry (never allowed for children)
+            || (
+              isFamilyAdult(familyId)
+              && request.resource.data.reversalOf == null
+              && (request.resource.data.type in ['allowance', 'bonus', 'chore_reward', 'gift', 'spend', 'adjustment', 'refund', 'given'])
+              && (
+                request.resource.data.relatedRequestId == null
+                || (
+                  entryId == ('req_' + request.resource.data.relatedRequestId)
+                  && exists(purchaseRequestPath(familyId, request.resource.data.relatedRequestId))
+                  && existsAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId))
+                  && get(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.status == 'pending'
+                  && getAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.status == 'approved'
+                  && getAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.decidedBy == myMemberId(familyId)
+                )
+              )
+            )
+          );
+
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Allowance Rules (/families/{familyId}/allowanceRules/{ruleId})
+      // Adults manage rules; settlement advances lastSettledPeriod atomically
+      // with matching deterministic allowance ledger entries.
+      // -----------------------------------------------------------------------
+      match /allowanceRules/{ruleId} {
+        allow get, list: if isFamilyAdult(familyId)
+          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+
+        allow create: if isFamilyAdult(familyId)
+          && isValidId(ruleId)
+          && !ruleId.matches('.*_.*')
+          && isValidAllowanceRule(request.resource.data)
+          && request.resource.data.createdBy == myMemberId(familyId)
+          && request.resource.data.lastSettledPeriod == null
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(ruleId)
+          && isValidAllowanceRule(request.resource.data)
+          && unchangedFields(['childMemberId', 'createdBy', 'createdAt'])
+          && request.resource.data.updatedAt == request.time
+          && (
+            (
+              isFamilyAdult(familyId)
+              && unchangedFields(['lastSettledPeriod'])
+            )
+            || (
+              (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId))
+              && resource.data.active == true
+              && (resource.data.pausedUntil == null || resource.data.pausedUntil <= request.time)
+              && onlyChangedFields(['lastSettledPeriod', 'updatedAt'])
+              && request.resource.data.lastSettledPeriod != null
+              && (
+                resource.data.lastSettledPeriod == null
+                || request.resource.data.lastSettledPeriod > resource.data.lastSettledPeriod
+              )
+              && isValidMoneyPeriodForNow(
+                resource.data.frequency,
+                request.resource.data.lastSettledPeriod,
+                request.time
+              )
+              && allowanceSettlementBucketPresent(
+                familyId,
+                ruleId,
+                request.resource.data.lastSettledPeriod,
+                resource.data,
+                'spend'
+              )
+              && allowanceSettlementBucketPresent(
+                familyId,
+                ruleId,
+                request.resource.data.lastSettledPeriod,
+                resource.data,
+                'save'
+              )
+              && allowanceSettlementBucketPresent(
+                familyId,
+                ruleId,
+                request.resource.data.lastSettledPeriod,
+                resource.data,
+                'give'
+              )
+            )
+          );
+
+        allow delete: if isFamilyAdult(familyId) && isValidId(ruleId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Purchase Requests (/families/{familyId}/purchaseRequests/{requestId})
+      // Pending -> approved/declined ONCE by an adult who is not the requester,
+      // with matching ledger & balance deduction in the same atomic batch.
+      // -----------------------------------------------------------------------
+      match /purchaseRequests/{requestId} {
+        allow get, list: if isFamilyAdult(familyId)
+          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(requestId)
+          && isValidPurchaseRequest(request.resource.data)
+          && request.resource.data.childMemberId == myMemberId(familyId)
+          && request.resource.data.status == 'pending'
+          && request.resource.data.decidedBy == null
+          && request.resource.data.decisionNote == null
+          && request.resource.data.decidedAt == null
+          && request.resource.data.createdAt == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(requestId)
+          && isValidPurchaseRequest(request.resource.data)
+          && resource.data.status == 'pending'
+          && (
+            // Child cancels own pending request
+            (
+              resource.data.childMemberId == myMemberId(familyId)
+              && request.resource.data.status == 'cancelled'
+              && onlyChangedFields(['status'])
+            )
+            // Adult declines pending request (not own request)
+            || (
+              isFamilyAdult(familyId)
+              && resource.data.childMemberId != myMemberId(familyId)
+              && request.resource.data.status == 'declined'
+              && onlyChangedFields(['status', 'decidedBy', 'decisionNote', 'decidedAt'])
+              && request.resource.data.decidedBy == myMemberId(familyId)
+              && request.resource.data.decidedAt == request.time
+            )
+            // Adult approves pending request (not own request) with atomic ledger + balance update
+            || (
+              isFamilyAdult(familyId)
+              && resource.data.childMemberId != myMemberId(familyId)
+              && request.resource.data.status == 'approved'
+              && onlyChangedFields(['status', 'decidedBy', 'decisionNote', 'decidedAt'])
+              && request.resource.data.decidedBy == myMemberId(familyId)
+              && request.resource.data.decidedAt == request.time
+              && existsAfter(moneyAccountPath(familyId, resource.data.childMemberId))
+              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.updatedAt == request.time
+              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.spendMinor >= 0
+              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.saveMinor >= 0
+              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.giveMinor >= 0
+              && (
+                (
+                  resource.data.kind == 'purchase'
+                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId))
+                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId))
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.type == 'spend'
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.bucket == 'spend'
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.amountMinor == -resource.data.amountMinor
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.accountMemberId == resource.data.childMemberId
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.relatedRequestId == requestId
+                )
+                || (
+                  resource.data.kind == 'give_out'
+                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId))
+                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId))
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.type == 'given'
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.bucket == 'give'
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.amountMinor == -resource.data.amountMinor
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.accountMemberId == resource.data.childMemberId
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.relatedRequestId == requestId
+                )
+                || (
+                  resource.data.kind == 'bucket_move'
+                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId + '_out'))
+                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId + '_in'))
+                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out'))
+                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in'))
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.type == 'transfer_out'
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.bucket == resource.data.fromBucket
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.amountMinor == -resource.data.amountMinor
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.relatedRequestId == requestId
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.type == 'transfer_in'
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.bucket == resource.data.toBucket
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.amountMinor == resource.data.amountMinor
+                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.relatedRequestId == requestId
+                )
+              )
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Savings Goals (/families/{familyId}/savingsGoals/{goalId})
+      // -----------------------------------------------------------------------
+      match /savingsGoals/{goalId} {
+        allow get, list: if isFamilyAdult(familyId)
+          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(goalId)
+          && isValidSavingsGoal(request.resource.data)
+          && (isFamilyAdult(familyId) || request.resource.data.childMemberId == myMemberId(familyId))
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(goalId)
+          && isValidSavingsGoal(request.resource.data)
+          && unchangedFields(['childMemberId', 'createdAt'])
+          && (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId))
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if isFamilyMember(familyId)
+          && isValidId(goalId)
+          && (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId));
+      }
+
+      // -----------------------------------------------------------------------
+      // Milestone 6: Family Safety
+      // SOS Events (/families/{familyId}/sosEvents/{sosId})
+      // -----------------------------------------------------------------------
+      match /sosEvents/{sosId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(sosId)
+          && (
+            resource.data.memberId == myMemberId(familyId)
+            || isFamilyOwner(familyId)
+            || (isFamilyAdult(familyId) && resource.data.audienceScope == 'adults')
+            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.memberId))
+          );
+        allow list: if isFamilyMember(familyId)
+          && (
+            resource.data.memberId == myMemberId(familyId)
+            || isFamilyOwner(familyId)
+            || (isFamilyAdult(familyId) && resource.data.audienceScope == 'adults')
+            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.memberId))
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(sosId)
+          && isValidSosEvent(request.resource.data)
+          && request.resource.data.memberId == myMemberId(familyId)
+          && request.resource.data.senderRole == memberRole(familyId)
+          && request.resource.data.audienceScope == (memberRole(familyId) in ['child', 'teen'] ? 'guardians' : 'adults')
+          && request.resource.data.state == 'active'
+          && (request.resource.data.lat == null || isMemberSharingNow(familyId, myMemberId(familyId)))
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.resolvedAt == null
+          && request.resource.data.resolvedBy == null
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/sosRateLimits/$(myMemberId(familyId)))
+          && getAfter(/databases/$(database)/documents/families/$(familyId)/sosRateLimits/$(myMemberId(familyId))).data.lastSosId == sosId
+          && getAfter(/databases/$(database)/documents/families/$(familyId)/sosRateLimits/$(myMemberId(familyId))).data.updatedAt == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(sosId)
+          && isValidSosEvent(request.resource.data)
+          && resource.data.state == 'active'
+          && onlyChangedFields(['state', 'resolvedAt', 'resolvedBy'])
+          && request.resource.data.resolvedAt == request.time
+          && request.resource.data.resolvedBy == myMemberId(familyId)
+          && (
+            (
+              request.resource.data.state == 'cancelled'
+              && resource.data.memberId == myMemberId(familyId)
+            )
+            || (
+              request.resource.data.state == 'resolved'
+              && (
+                resource.data.memberId == myMemberId(familyId)
+                || isFamilyOwner(familyId)
+                || isGuardianOf(familyId, resource.data.memberId)
+              )
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // SOS Hourly Rate Limit (/families/{familyId}/sosRateLimits/{memberId})
+      // Enforces max 3 SOS per rolling hour atomically with sosEvents.
+      // -----------------------------------------------------------------------
+      match /sosRateLimits/{memberId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId);
+        allow list: if false;
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidSosRateLimit(request.resource.data, memberId)
+          && request.resource.data.windowStart == request.time
+          && request.resource.data.count == 1
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.lastSosId));
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidSosRateLimit(request.resource.data, memberId)
+          && unchangedFields(['memberId'])
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.lastSosId))
+          && (
+            (
+              request.time >= resource.data.windowStart + duration.value(1, 'h')
+              && request.resource.data.windowStart == request.time
+              && request.resource.data.count == 1
+            )
+            || (
+              request.time < resource.data.windowStart + duration.value(1, 'h')
+              && request.resource.data.windowStart == resource.data.windowStart
+              && request.resource.data.count == resource.data.count + 1
+              && request.resource.data.count <= 3
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // SOS Receipts (/families/{familyId}/sosReceipts/{receiptId})
+      // -----------------------------------------------------------------------
+      match /sosReceipts/{receiptId} {
+        allow get, list: if isFamilyMember(familyId)
+          && (
+            resource.data.memberId == myMemberId(familyId)
+            || resource.data.sosMemberId == myMemberId(familyId)
+            || isFamilyOwner(familyId)
+            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.sosMemberId))
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidCompositeId(receiptId)
+          && isValidSosReceipt(request.resource.data, receiptId)
+          && request.resource.data.memberId == myMemberId(familyId)
+          && request.resource.data.seenAt == request.time
+          && exists(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId))
+          && get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.memberId == request.resource.data.sosMemberId
+          && canReceiveSosFrom(
+            familyId,
+            myMemberId(familyId),
+            request.resource.data.sosMemberId,
+            get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.senderRole
+          );
+
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Check-ins (/families/{familyId}/checkIns/{checkInId})
+      // -----------------------------------------------------------------------
+      match /checkIns/{checkInId} {
+        allow get, list: if isFamilyMember(familyId)
+          && (
+            resource.data.memberId == myMemberId(familyId)
+            || canViewAudience(familyId, resource.data.memberId, resource.data.audience)
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(checkInId)
+          && isValidCheckIn(request.resource.data, familyId)
+          && request.resource.data.memberId == myMemberId(familyId)
+          && (request.resource.data.lat == null || isMemberSharingNow(familyId, myMemberId(familyId)))
+          && request.resource.data.createdAt == request.time;
+
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Place Presence Hysteresis (/families/{familyId}/placePresence/{presenceId})
+      // -----------------------------------------------------------------------
+      match /placePresence/{presenceId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidCompositeId(presenceId)
+          && (
+            (resource != null && resource.data.memberId == myMemberId(familyId))
+            || (
+              resource == null
+              && presenceId.size() > myMemberId(familyId).size() + 1
+              && presenceId[0:myMemberId(familyId).size() + 1] == (myMemberId(familyId) + '_')
+            )
+          );
+        allow list: if isFamilyMember(familyId) && resource.data.memberId == myMemberId(familyId);
+
+        allow create: if isFamilyMember(familyId)
+          && isValidCompositeId(presenceId)
+          && isValidPlacePresence(request.resource.data, familyId, presenceId)
+          && request.resource.data.memberId == myMemberId(familyId)
+          && isMemberSharingNow(familyId, myMemberId(familyId))
+          && request.resource.data.lastEventId == null
+          && request.resource.data.lastTransitionAt == null
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidCompositeId(presenceId)
+          && isValidPlacePresence(request.resource.data, familyId, presenceId)
+          && resource.data.memberId == myMemberId(familyId)
+          && unchangedFields(['memberId', 'placeId'])
+          && isMemberSharingNow(familyId, myMemberId(familyId))
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.status != resource.data.status
+          && request.resource.data.lastEventId != null
+          && request.resource.data.lastTransitionAt == request.time
+          && (resource.data.lastTransitionAt == null || request.time >= resource.data.lastTransitionAt + duration.value(120, 's'))
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/placeEvents/$(request.resource.data.lastEventId));
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Place Events (/families/{familyId}/placeEvents/{eventId})
+      // Coupled via getAfter() to a valid placePresence state flip.
+      // -----------------------------------------------------------------------
+      match /placeEvents/{eventId} {
+        allow get, list: if isFamilyMember(familyId)
+          && (
+            resource.data.memberId == myMemberId(familyId)
+            || canViewAudience(familyId, resource.data.memberId, resource.data.audience)
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(eventId)
+          && isValidPlaceEvent(request.resource.data, familyId)
+          && request.resource.data.memberId == myMemberId(familyId)
+          && isMemberSharingNow(familyId, myMemberId(familyId))
+          && request.resource.data.audience == get(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(myMemberId(familyId))).data.audience
+          && request.resource.data.occurredAt == request.time
+          && exists(/databases/$(database)/documents/families/$(familyId)/placePresence/$(myMemberId(familyId) + '_' + request.resource.data.placeId))
+          && existsAfter(/databases/$(database)/documents/families/$(familyId)/placePresence/$(myMemberId(familyId) + '_' + request.resource.data.placeId))
+          && getAfter(/databases/$(database)/documents/families/$(familyId)/placePresence/$(myMemberId(familyId) + '_' + request.resource.data.placeId)).data.lastEventId == eventId
+          && getAfter(/databases/$(database)/documents/families/$(familyId)/placePresence/$(myMemberId(familyId) + '_' + request.resource.data.placeId)).data.status == (request.resource.data.kind == 'arrived' ? 'inside' : 'outside');
+
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Alerts (/families/{familyId}/alerts/{alertId}) + alertRecipients
+      // -----------------------------------------------------------------------
+      match /alerts/{alertId} {
+        allow get, list: if isFamilyMember(familyId)
+          && (
+            resource.data.subjectMemberId == myMemberId(familyId)
+            || (myMemberId(familyId) in resource.data.recipientMemberIds)
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(alertId)
+          && isValidSafetyAlert(request.resource.data)
+          && request.resource.data.subjectMemberId == myMemberId(familyId)
+          && request.resource.data.createdAt == request.time
+          && (
+            (
+              request.resource.data.kind == 'sos'
+              && request.resource.data.sosId != null
+              && existsAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId))
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.createdAt == request.time
+            )
+            || (
+              request.resource.data.kind == 'checked_in'
+              && request.resource.data.checkInId != null
+              && existsAfter(/databases/$(database)/documents/families/$(familyId)/checkIns/$(request.resource.data.checkInId))
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/checkIns/$(request.resource.data.checkInId)).data.createdAt == request.time
+            )
+            || (
+              (request.resource.data.kind in ['arrived', 'left'])
+              && request.resource.data.placeEventId != null
+              && existsAfter(/databases/$(database)/documents/families/$(familyId)/placeEvents/$(request.resource.data.placeEventId))
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/placeEvents/$(request.resource.data.placeEventId)).data.occurredAt == request.time
+            )
+          );
+
+        allow update, delete: if false;
+
+        match /alertRecipients/{recipientMemberId} {
+          allow get: if isFamilyMember(familyId)
+            && isValidId(recipientMemberId)
+            && recipientMemberId == myMemberId(familyId);
+          allow list: if isFamilyMember(familyId) && resource.data.memberId == myMemberId(familyId);
+
+          allow create: if isFamilyMember(familyId)
+            && isValidId(recipientMemberId)
+            && isValidAlertRecipient(request.resource.data, recipientMemberId)
+            && request.resource.data.readAt == null
+            && existsAfter(/databases/$(database)/documents/families/$(familyId)/alerts/$(alertId))
+            && getAfter(/databases/$(database)/documents/families/$(familyId)/alerts/$(alertId)).data.subjectMemberId == myMemberId(familyId)
+            && (recipientMemberId in getAfter(/databases/$(database)/documents/families/$(familyId)/alerts/$(alertId)).data.recipientMemberIds)
+            && (
+              (
+                getAfter(/databases/$(database)/documents/families/$(familyId)/alerts/$(alertId)).data.kind == 'sos'
+                && canReceiveSosFrom(familyId, recipientMemberId, myMemberId(familyId), memberRole(familyId))
+              )
+              || (
+                getAfter(/databases/$(database)/documents/families/$(familyId)/alerts/$(alertId)).data.kind == 'checked_in'
+                && canRecipientViewAudience(
+                  familyId,
+                  recipientMemberId,
+                  myMemberId(familyId),
+                  getAfter(/databases/$(database)/documents/families/$(familyId)/checkIns/$(getAfter(/databases/$(database)/documents/families/$(familyId)/alerts/$(alertId)).data.checkInId)).data.audience
+                )
+              )
+              || (
+                (getAfter(/databases/$(database)/documents/families/$(familyId)/alerts/$(alertId)).data.kind in ['arrived', 'left'])
+                && canRecipientViewAudience(
+                  familyId,
+                  recipientMemberId,
+                  myMemberId(familyId),
+                  getAfter(/databases/$(database)/documents/families/$(familyId)/placeEvents/$(getAfter(/databases/$(database)/documents/families/$(familyId)/alerts/$(alertId)).data.placeEventId)).data.audience
+                )
+              )
+            );
+
+          allow update: if isFamilyMember(familyId)
+            && isValidId(recipientMemberId)
+            && recipientMemberId == myMemberId(familyId)
+            && isValidAlertRecipient(request.resource.data, recipientMemberId)
+            && onlyChangedFields(['readAt'])
+            && resource.data.readAt == null
+            && request.resource.data.readAt == request.time;
+
+          allow delete: if false;
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // Alert Preferences (/families/{familyId}/alertPreferences/{memberId})
+      // -----------------------------------------------------------------------
+      match /alertPreferences/{memberId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create, update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidAlertPreferences(request.resource.data, memberId)
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Emergency Contacts (/families/{familyId}/emergencyContacts/{contactId})
+      // -----------------------------------------------------------------------
+      match /emergencyContacts/{contactId} {
+        allow get, list: if isFamilyMember(familyId)
+          && (resource.data.memberVisibility == 'family' || isFamilyAdult(familyId));
+
+        allow create: if isFamilyAdult(familyId)
+          && isValidId(contactId)
+          && isValidEmergencyContact(request.resource.data)
+          && request.resource.data.createdBy == myMemberId(familyId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if isFamilyAdult(familyId)
+          && isValidId(contactId)
+          && isValidEmergencyContact(request.resource.data)
+          && unchangedFields(['createdBy', 'createdAt'])
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if isFamilyAdult(familyId) && isValidId(contactId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Emergency Info (/families/{familyId}/emergencyInfo/{memberId})
+      // Strictly visible only to owner, assigned guardians, and the person themselves.
+      // -----------------------------------------------------------------------
+      match /emergencyInfo/{memberId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && (
+            memberId == myMemberId(familyId)
+            || isFamilyOwner(familyId)
+            || isGuardianOf(familyId, memberId)
+          );
+        allow list: if isFamilyOwner(familyId)
+          || (isFamilyMember(familyId) && resource.data.memberId == myMemberId(familyId));
+
+        allow create, update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && (
+            memberId == myMemberId(familyId)
+            || isFamilyOwner(familyId)
+            || isGuardianOf(familyId, memberId)
+          )
+          && isValidEmergencyInfo(request.resource.data, memberId)
+          && request.resource.data.updatedBy == myMemberId(familyId)
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && (
+            memberId == myMemberId(familyId)
+            || isFamilyOwner(familyId)
+            || isGuardianOf(familyId, memberId)
+          );
+      }
+    }
+  }
+}

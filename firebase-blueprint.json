@@ -1,0 +1,1186 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile document for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "language": { "type": "string", "enum": ["az", "en", "ru", "tr"] },
+        "birthday": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "timezone_initialized": { "type": "boolean" },
+        "avatar_url": { "type": "string", "maxLength": 500 },
+        "family_id": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "language",
+        "timezone",
+        "timezone_initialized",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Private notification and quiet-hours preferences for a user.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "quiet_hours_start": { "type": "string", "maxLength": 5 },
+        "quiet_hours_end": { "type": "string", "maxLength": 5 },
+        "notification_settings": { "type": "object" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "notification_settings", "created_at", "updated_at"]
+    },
+    "Family": {
+      "title": "Family",
+      "description": "Private family workspace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "created_by", "created_at", "updated_at"]
+    },
+    "FamilyMember": {
+      "title": "FamilyMember",
+      "description": "A family member profile inside a family.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "user_id": { "type": "string", "maxLength": 128 },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["owner", "adult", "teen", "child"] },
+        "status": { "type": "string", "enum": ["invited", "active", "removed"] },
+        "relationship": { "type": "string", "maxLength": 80 },
+        "joined_at": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "family_id", "display_name", "role", "status", "created_at", "updated_at"]
+    },
+    "FamilyMemberIndex": {
+      "title": "FamilyMemberIndex",
+      "description": "UID-keyed membership lookup document used by security rules.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["owner", "adult", "teen", "child"] },
+        "status": { "type": "string", "enum": ["active", "removed"] },
+        "invite_code": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "family_id", "member_id", "role", "status", "updated_at"]
+    },
+    "FamilyInvitation": {
+      "title": "FamilyInvitation",
+      "description": "Invitation created by the family owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expires_at": { "type": "string", "maxLength": 40 },
+        "used_at": { "type": "string", "maxLength": 40 },
+        "revoked_at": { "type": "string", "maxLength": 40 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "family_id", "member_id", "code", "created_by", "expires_at", "created_at"]
+    },
+    "InviteCodeLookup": {
+      "title": "InviteCodeLookup",
+      "description": "Capability-keyed invitation lookup document.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "invite_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["adult", "teen", "child"] },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expires_at": { "type": "string", "maxLength": 40 },
+        "used_at": { "type": "string", "maxLength": 40 },
+        "used_by": { "type": "string", "maxLength": 128 },
+        "revoked_at": { "type": "string", "maxLength": 40 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "family_id",
+        "family_name",
+        "invite_id",
+        "member_id",
+        "role",
+        "created_by",
+        "expires_at",
+        "created_at"
+      ]
+    },
+    "GuardianAssignment": {
+      "title": "GuardianAssignment",
+      "description": "Owner-assigned guardian link between an adult and a child or teen.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "guardian_member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "child_member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assigned_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "family_id",
+        "guardian_member_id",
+        "child_member_id",
+        "assigned_by",
+        "created_at"
+      ]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Family or private calendar event with recurrence metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "location_text": { "type": "string", "maxLength": 240 },
+        "category": {
+          "type": "string",
+          "enum": ["sport", "school", "family", "health", "home", "celebration", "work", "other"]
+        },
+        "starts_at": { "type": "string", "maxLength": 40 },
+        "ends_at": { "type": "string", "maxLength": 40 },
+        "all_day": { "type": "boolean" },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "visibility": { "type": "string", "enum": ["private", "family", "selected"] },
+        "recurrence": { "type": "object" },
+        "followup_enabled": { "type": "boolean" },
+        "participant_member_ids": { "type": "array" },
+        "participant_responses": { "type": "object" },
+        "skipped_dates": { "type": "array" },
+        "completions": { "type": "object" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "family_id",
+        "created_by",
+        "title",
+        "category",
+        "starts_at",
+        "ends_at",
+        "all_day",
+        "timezone",
+        "visibility",
+        "followup_enabled",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "FamilyTask": {
+      "title": "FamilyTask",
+      "description": "Private or family task.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "assigned_member_id": { "type": "string", "maxLength": 128 },
+        "due_at": { "type": "string", "maxLength": 40 },
+        "visibility": { "type": "string", "enum": ["private", "family"] },
+        "linked_event_id": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["open", "done"] },
+        "completed_at": { "type": "string", "maxLength": 40 },
+        "completed_by_member_id": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "family_id",
+        "created_by",
+        "title",
+        "visibility",
+        "status",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "GroceryList": {
+      "title": "GroceryList",
+      "description": "Family grocery list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "kind": {
+          "type": "string",
+          "enum": ["weekly", "household", "travel", "celebration", "custom"]
+        },
+        "archived_at": { "type": "string", "maxLength": 40 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "family_id", "created_by", "name", "kind", "created_at", "updated_at"]
+    },
+    "GroceryItem": {
+      "title": "GroceryItem",
+      "description": "Item in a family grocery list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "list_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "quantity": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "maxLength": 80 },
+        "assigned_member_id": { "type": "string", "maxLength": 128 },
+        "is_checked": { "type": "boolean" },
+        "checked_at": { "type": "string", "maxLength": 40 },
+        "checked_by_member_id": { "type": "string", "maxLength": 128 },
+        "sort_order": { "type": "number" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "family_id",
+        "list_id",
+        "created_by",
+        "name",
+        "is_checked",
+        "sort_order",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "LocationSetting": {
+      "title": "LocationSetting",
+      "description": "Opt-in location sharing state for a family member.",
+      "type": "object",
+      "properties": {
+        "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "state": { "type": "string", "enum": ["off", "sharing", "paused"] },
+        "audience": { "type": "string", "enum": ["family", "adults", "guardians"] },
+        "paused_until": { "type": "string", "maxLength": 40 },
+        "history_enabled": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "member_id",
+        "family_id",
+        "user_id",
+        "state",
+        "audience",
+        "history_enabled",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "MemberLocation": {
+      "title": "MemberLocation",
+      "description": "Latest shared coordinates for an actively sharing family member.",
+      "type": "object",
+      "properties": {
+        "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracy_m": { "type": "number" },
+        "speed_mps": { "type": "number" },
+        "audience": { "type": "string", "enum": ["family", "adults", "guardians"] },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "member_id",
+        "family_id",
+        "user_id",
+        "lat",
+        "lng",
+        "accuracy_m",
+        "audience",
+        "updated_at"
+      ]
+    },
+    "LocationTrip": {
+      "title": "LocationTrip",
+      "description": "Recorded trip summary for a sharing member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "started_at": { "type": "string", "maxLength": 40 },
+        "ended_at": { "type": "string", "maxLength": 40 },
+        "start_place_id": { "type": "string", "maxLength": 128 },
+        "end_place_id": { "type": "string", "maxLength": 128 },
+        "start_lat": { "type": "number" },
+        "start_lng": { "type": "number" },
+        "end_lat": { "type": "number" },
+        "end_lng": { "type": "number" },
+        "distance_m": { "type": "number" },
+        "duration_s": { "type": "number" },
+        "avg_speed_mps": { "type": "number" },
+        "max_speed_mps": { "type": "number" },
+        "ended_reason": { "type": "string", "maxLength": 40 },
+        "audience": { "type": "string", "enum": ["family", "adults", "guardians"] },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "family_id",
+        "member_id",
+        "user_id",
+        "status",
+        "started_at",
+        "start_lat",
+        "start_lng",
+        "distance_m",
+        "max_speed_mps",
+        "audience",
+        "created_at"
+      ]
+    },
+    "SavedPlace": {
+      "title": "SavedPlace",
+      "description": "Saved family place on the map.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "kind": { "type": "string", "enum": ["home", "school", "work", "other"] },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "radius_m": { "type": "number", "description": "Radius in meters (50-500)." },
+        "address_text": { "type": "string", "maxLength": 240 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "family_id",
+        "created_by",
+        "name",
+        "kind",
+        "lat",
+        "lng",
+        "radius_m",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "AylaMessage": {
+      "title": "AylaMessage",
+      "description": "Owner-only Ayla chat message stored under the user's private profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "proposal": { "type": "object" },
+        "safety_notice": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "user_id", "role", "text", "created_at"]
+    },
+    "AylaUsage": {
+      "title": "AylaUsage",
+      "description": "Per-user daily Ayla chat counter scoped to a family.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "count": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "family_id", "user_id", "date", "count", "updated_at"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only audit trail for family membership, sharing, and confirmed Ayla actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actor_user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actor_member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": {
+          "type": "string",
+          "enum": [
+            "ayla_event_create",
+            "ayla_task_create",
+            "ayla_grocery_item_create",
+            "invite_created",
+            "invite_used",
+            "role_changed",
+            "member_removed",
+            "sharing_changed",
+            "ping_sent",
+            "money_entry_added",
+            "money_bucket_moved",
+            "money_request_decided",
+            "money_allowance_settled",
+            "money_entry_reversed",
+            "money_given_out",
+            "sos_triggered",
+            "sos_cancelled",
+            "sos_resolved",
+            "check_in_created",
+            "place_event_recorded"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": ["created via Ayla", "account", "location", "ping", "money", "safety"]
+        },
+        "target_type": {
+          "type": "string",
+          "enum": [
+            "event",
+            "task",
+            "grocery_item",
+            "invitation",
+            "member",
+            "location_setting",
+            "ping",
+            "money_account",
+            "money_ledger",
+            "allowance_rule",
+            "purchase_request",
+            "sos_event",
+            "check_in",
+            "place_event"
+          ]
+        },
+        "target_id": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "detail": { "type": "string", "maxLength": 120 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "family_id",
+        "actor_user_id",
+        "actor_member_id",
+        "action",
+        "source",
+        "target_type",
+        "target_id",
+        "created_at"
+      ]
+    },
+    "GuardianMemberIndex": {
+      "title": "GuardianMemberIndex",
+      "description": "Active guardian lookup document keyed by guardian member_id for O(1) audit log access rules.",
+      "type": "object",
+      "properties": {
+        "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["member_id", "family_id", "updated_at"]
+    },
+    "FamilyPing": {
+      "title": "FamilyPing",
+      "description": "Preset reaction ping sent between two family members on the map.",
+      "type": "object",
+      "properties": {
+        "fromMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "thinking_of_you",
+            "call_me",
+            "are_you_ok",
+            "arrived_safely",
+            "slow_down",
+            "snowball"
+          ]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "seenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromMemberId", "toMemberId", "type", "createdAt", "seenAt"]
+    },
+    "PingRateLimit": {
+      "title": "PingRateLimit",
+      "description": "Private rolling 24-hour ping rate-limit counter per sender (max 20/day).",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "windowStart": { "type": "string", "format": "date-time" },
+        "count": { "type": "number" },
+        "lastPingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "windowStart", "count", "lastPingId", "updatedAt"]
+    },
+    "PingCooldown": {
+      "title": "PingCooldown",
+      "description": "Private per-recipient 30-second cooldown tracker for pings.",
+      "type": "object",
+      "properties": {
+        "fromMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastSentAt": { "type": "string", "format": "date-time" },
+        "lastPingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["fromMemberId", "toMemberId", "lastSentAt", "lastPingId"]
+    },
+    "PingSettings": {
+      "title": "PingSettings",
+      "description": "Private per-member ping mute settings (mute all or specific members).",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "muteAll": { "type": "boolean" },
+        "mutedMemberIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "muteAll", "mutedMemberIds", "updatedAt"]
+    },
+    "MoneyAccount": {
+      "title": "MoneyAccount",
+      "description": "Manually tracked three-bucket child money account in integer minor units (qepik).",
+      "type": "object",
+      "properties": {
+        "currency": { "type": "string", "enum": ["AZN"] },
+        "spendMinor": { "type": "integer" },
+        "saveMinor": { "type": "integer" },
+        "giveMinor": { "type": "integer" },
+        "lastLedgerIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "currency",
+        "spendMinor",
+        "saveMinor",
+        "giveMinor",
+        "lastLedgerIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MoneyLedgerEntry": {
+      "title": "MoneyLedgerEntry",
+      "description": "Append-only money ledger entry coupled atomically to a MoneyAccount balance change.",
+      "type": "object",
+      "properties": {
+        "accountMemberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "bucket": { "type": "string", "enum": ["spend", "save", "give"] },
+        "type": {
+          "type": "string",
+          "enum": [
+            "allowance",
+            "bonus",
+            "chore_reward",
+            "gift",
+            "spend",
+            "transfer_in",
+            "transfer_out",
+            "adjustment",
+            "refund",
+            "given"
+          ]
+        },
+        "amountMinor": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "relatedRequestId": { "type": "string", "maxLength": 128 },
+        "reversalOf": { "type": "string", "maxLength": 260 }
+      },
+      "required": [
+        "accountMemberId",
+        "bucket",
+        "type",
+        "amountMinor",
+        "note",
+        "createdBy",
+        "createdAt",
+        "relatedRequestId",
+        "reversalOf"
+      ]
+    },
+    "AllowanceRule": {
+      "title": "AllowanceRule",
+      "description": "Adult-configured recurring allowance rule with percentage split summing to 100.",
+      "type": "object",
+      "properties": {
+        "childMemberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amountMinor": { "type": "integer" },
+        "frequency": { "type": "string", "enum": ["weekly", "monthly"] },
+        "dayOfWeek": { "type": "integer" },
+        "dayOfMonth": { "type": "integer" },
+        "split": { "type": "object" },
+        "active": { "type": "boolean" },
+        "pausedUntil": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastSettledPeriod": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "childMemberId",
+        "amountMinor",
+        "frequency",
+        "dayOfWeek",
+        "dayOfMonth",
+        "split",
+        "active",
+        "pausedUntil",
+        "createdBy",
+        "lastSettledPeriod",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PurchaseRequest": {
+      "title": "PurchaseRequest",
+      "description": "Child request to buy, move out of Save/Give, or give out Give funds.",
+      "type": "object",
+      "properties": {
+        "childMemberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["purchase", "bucket_move", "give_out"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "amountMinor": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 200 },
+        "fromBucket": { "type": "string", "enum": ["spend", "save", "give"] },
+        "toBucket": { "type": "string", "enum": ["spend", "save", "give"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined", "cancelled"] },
+        "decidedBy": { "type": "string", "maxLength": 128 },
+        "decisionNote": { "type": "string", "maxLength": 200 },
+        "decidedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "childMemberId",
+        "kind",
+        "title",
+        "amountMinor",
+        "note",
+        "fromBucket",
+        "toBucket",
+        "status",
+        "decidedBy",
+        "decisionNote",
+        "decidedAt",
+        "createdAt"
+      ]
+    },
+    "SavingsGoal": {
+      "title": "SavingsGoal",
+      "description": "Child savings or giving goal tracked manually.",
+      "type": "object",
+      "properties": {
+        "childMemberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetMinor": { "type": "integer" },
+        "savedMinor": { "type": "integer" },
+        "bucket": { "type": "string", "enum": ["save", "give"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "childMemberId",
+        "title",
+        "targetMinor",
+        "savedMinor",
+        "bucket",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SosEvent": {
+      "title": "SosEvent",
+      "description": "Family SOS event with optional shared location, rate-limited to 3 per hour.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["owner", "adult", "teen", "child"] },
+        "audienceScope": { "type": "string", "enum": ["guardians", "adults"] },
+        "state": { "type": "string", "enum": ["active", "resolved", "cancelled"] },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracyM": { "type": "number" },
+        "note": { "type": "string", "maxLength": 200 },
+        "recipientMemberIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "resolvedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": [
+        "memberId",
+        "senderRole",
+        "audienceScope",
+        "state",
+        "lat",
+        "lng",
+        "accuracyM",
+        "note",
+        "recipientMemberIds",
+        "createdAt",
+        "resolvedAt",
+        "resolvedBy"
+      ]
+    },
+    "SosRateLimit": {
+      "title": "SosRateLimit",
+      "description": "Rolling 1-hour SOS rate-limit counter per member (max 3 per hour).",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "windowStart": { "type": "string", "format": "date-time" },
+        "count": { "type": "integer" },
+        "lastSosId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "windowStart", "count", "lastSosId", "updatedAt"]
+    },
+    "SosReceipt": {
+      "title": "SosReceipt",
+      "description": "Immutable acknowledgement receipt showing who saw an SOS.",
+      "type": "object",
+      "properties": {
+        "sosId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sosMemberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sosId", "memberId", "sosMemberId", "seenAt"]
+    },
+    "CheckIn": {
+      "title": "CheckIn",
+      "description": "Manual 'I am safe / I arrived' family check-in.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "placeId": { "type": "string", "maxLength": 128 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracyM": { "type": "number" },
+        "note": { "type": "string", "maxLength": 100 },
+        "audience": { "type": "string", "enum": ["family", "adults", "guardians"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "placeId", "lat", "lng", "accuracyM", "note", "audience", "createdAt"]
+    },
+    "PlacePresence": {
+      "title": "PlacePresence",
+      "description": "Per-member per-place hysteresis state for arrived/left detection.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "placeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["inside", "outside"] },
+        "lastTransitionAt": { "type": "string", "format": "date-time" },
+        "lastEventId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "placeId", "status", "lastTransitionAt", "lastEventId", "updatedAt"]
+    },
+    "PlaceEvent": {
+      "title": "PlaceEvent",
+      "description": "Server-generated place arrival or departure event.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "placeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["arrived", "left"] },
+        "audience": { "type": "string", "enum": ["family", "adults", "guardians"] },
+        "occurredAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "placeId", "kind", "audience", "occurredAt"]
+    },
+    "SafetyAlert": {
+      "title": "SafetyAlert",
+      "description": "In-app family safety alert for SOS, place arrival/departure, or check-in.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["sos", "arrived", "left", "checked_in"] },
+        "subjectMemberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "placeId": { "type": "string", "maxLength": 128 },
+        "sosId": { "type": "string", "maxLength": 128 },
+        "checkInId": { "type": "string", "maxLength": 128 },
+        "placeEventId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 200 },
+        "recipientMemberIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "kind",
+        "subjectMemberId",
+        "placeId",
+        "sosId",
+        "checkInId",
+        "placeEventId",
+        "note",
+        "recipientMemberIds",
+        "createdAt"
+      ]
+    },
+    "AlertRecipient": {
+      "title": "AlertRecipient",
+      "description": "Per-recipient read state for a safety alert.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "readAt"]
+    },
+    "AlertPreferences": {
+      "title": "AlertPreferences",
+      "description": "Per-member alert preferences including per-place arrived/left toggles.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sosEnabled": { "type": "boolean" },
+        "checkInsEnabled": { "type": "boolean" },
+        "placeAlertsEnabled": { "type": "boolean" },
+        "perPlace": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberId",
+        "sosEnabled",
+        "checkInsEnabled",
+        "placeAlertsEnabled",
+        "perPlace",
+        "updatedAt"
+      ]
+    },
+    "EmergencyContact": {
+      "title": "EmergencyContact",
+      "description": "Family emergency contact card with one-tap calling.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "relation": { "type": "string", "maxLength": 60 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 30, "pattern": "^[+0-9()\\-\\s]{3,30}$" },
+        "memberVisibility": { "type": "string", "enum": ["family", "adults_only"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "relation",
+        "phone",
+        "memberVisibility",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmergencyInfo": {
+      "title": "EmergencyInfo",
+      "description": "Optional private emergency/medical card visible only to owner, guardians, and self.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "bloodType": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+        "allergies": { "type": "string", "maxLength": 300 },
+        "medications": { "type": "string", "maxLength": 300 },
+        "doctor": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "phone": { "type": "string", "maxLength": 30, "pattern": "^[+0-9()\\-\\s]{3,30}$" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberId",
+        "bloodType",
+        "allergies",
+        "medications",
+        "doctor",
+        "notes",
+        "phone",
+        "updatedBy",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile keyed by Firebase Auth UID."
+    },
+    "/user_preferences/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Private notification and quiet-hours preferences keyed by Firebase Auth UID."
+    },
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/Family" },
+      "description": "Family workspace root document."
+    },
+    "/families/{familyId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/FamilyMember" },
+      "description": "Members of the family."
+    },
+    "/families/{familyId}/memberByUid/{userId}": {
+      "schema": { "$ref": "#/entities/FamilyMemberIndex" },
+      "description": "UID-indexed membership record for O(1) Firestore rules checks."
+    },
+    "/families/{familyId}/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/FamilyInvitation" },
+      "description": "Owner-managed family invitations."
+    },
+    "/inviteCodes/{code}": {
+      "schema": { "$ref": "#/entities/InviteCodeLookup" },
+      "description": "Capability-keyed invitation lookup without global listing."
+    },
+    "/families/{familyId}/guardians/{assignmentId}": {
+      "schema": { "$ref": "#/entities/GuardianAssignment" },
+      "description": "Guardian-to-child assignments managed by family owner."
+    },
+    "/families/{familyId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Calendar events scoped to a family."
+    },
+    "/families/{familyId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/FamilyTask" },
+      "description": "Tasks scoped to a family."
+    },
+    "/families/{familyId}/groceryLists/{listId}": {
+      "schema": { "$ref": "#/entities/GroceryList" },
+      "description": "Grocery lists scoped to a family."
+    },
+    "/families/{familyId}/groceryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/GroceryItem" },
+      "description": "Grocery items scoped to a family."
+    },
+    "/families/{familyId}/locationSettings/{memberId}": {
+      "schema": { "$ref": "#/entities/LocationSetting" },
+      "description": "Per-member location sharing settings."
+    },
+    "/families/{familyId}/guardianByMember/{memberId}": {
+      "schema": { "$ref": "#/entities/GuardianMemberIndex" },
+      "description": "O(1) guardian membership lookup for security rules."
+    },
+    "/families/{familyId}/memberLocations/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberLocation" },
+      "description": "Current shared coordinates for actively sharing members."
+    },
+    "/families/{familyId}/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/LocationTrip" },
+      "description": "Trip history records."
+    },
+    "/families/{familyId}/savedPlaces/{placeId}": {
+      "schema": { "$ref": "#/entities/SavedPlace" },
+      "description": "Saved places for the family."
+    },
+    "/profiles/{userId}/aylaMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/AylaMessage" },
+      "description": "Private per-user Ayla chat history."
+    },
+    "/families/{familyId}/aylaUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/AylaUsage" },
+      "description": "Daily per-user and family rate-limit counters for Ayla."
+    },
+    "/families/{familyId}/auditLog/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only audit log entries for family, ping, and Ayla actions."
+    },
+    "/families/{familyId}/pings/{pingId}": {
+      "schema": { "$ref": "#/entities/FamilyPing" },
+      "description": "Preset family pings visible only to sender and recipient."
+    },
+    "/families/{familyId}/pingRateLimits/{memberId}": {
+      "schema": { "$ref": "#/entities/PingRateLimit" },
+      "description": "Private rolling 24-hour ping rate-limit state per sender."
+    },
+    "/families/{familyId}/pingCooldowns/{pairId}": {
+      "schema": { "$ref": "#/entities/PingCooldown" },
+      "description": "Private 30-second per-recipient ping cooldown state."
+    },
+    "/families/{familyId}/pingSettings/{memberId}": {
+      "schema": { "$ref": "#/entities/PingSettings" },
+      "description": "Private per-member mute preferences for family pings."
+    },
+    "/families/{familyId}/moneyAccounts/{childMemberId}": {
+      "schema": { "$ref": "#/entities/MoneyAccount" },
+      "description": "Child three-bucket balance account updated atomically with moneyLedger."
+    },
+    "/families/{familyId}/moneyLedger/{entryId}": {
+      "schema": { "$ref": "#/entities/MoneyLedgerEntry" },
+      "description": "Append-only ledger of all child money movements."
+    },
+    "/families/{familyId}/allowanceRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/AllowanceRule" },
+      "description": "Adult-managed recurring allowance schedule and bucket split."
+    },
+    "/families/{familyId}/purchaseRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PurchaseRequest" },
+      "description": "Child purchase, outbound Save/Give move, and Give-out requests."
+    },
+    "/families/{familyId}/savingsGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/SavingsGoal" },
+      "description": "Child savings and giving goals."
+    },
+    "/families/{familyId}/sosEvents/{sosId}": {
+      "schema": { "$ref": "#/entities/SosEvent" },
+      "description": "Family SOS events with optional shared coordinates."
+    },
+    "/families/{familyId}/sosRateLimits/{memberId}": {
+      "schema": { "$ref": "#/entities/SosRateLimit" },
+      "description": "Rolling 1-hour SOS rate limit state per member (max 3/hour)."
+    },
+    "/families/{familyId}/sosReceipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/SosReceipt" },
+      "description": "Immutable receipts showing who saw an active SOS."
+    },
+    "/families/{familyId}/checkIns/{checkInId}": {
+      "schema": { "$ref": "#/entities/CheckIn" },
+      "description": "Manual 'I am safe / I arrived' check-ins."
+    },
+    "/families/{familyId}/placePresence/{presenceId}": {
+      "schema": { "$ref": "#/entities/PlacePresence" },
+      "description": "Hysteresis inside/outside state per member and saved place."
+    },
+    "/families/{familyId}/placeEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/PlaceEvent" },
+      "description": "Server-generated arrived/left events for saved places."
+    },
+    "/families/{familyId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SafetyAlert" },
+      "description": "In-app family safety alerts."
+    },
+    "/families/{familyId}/alerts/{alertId}/alertRecipients/{memberId}": {
+      "schema": { "$ref": "#/entities/AlertRecipient" },
+      "description": "Per-recipient read state for safety alerts."
+    },
+    "/families/{familyId}/alertPreferences/{memberId}": {
+      "schema": { "$ref": "#/entities/AlertPreferences" },
+      "description": "Per-member alert preferences including per-place arrived/left toggles."
+    },
+    "/families/{familyId}/emergencyContacts/{contactId}": {
+      "schema": { "$ref": "#/entities/EmergencyContact" },
+      "description": "Family emergency contact cards."
+    },
+    "/families/{familyId}/emergencyInfo/{memberId}": {
+      "schema": { "$ref": "#/entities/EmergencyInfo" },
+      "description": "Optional private emergency/medical info cards."
+    }
+  }
+}
