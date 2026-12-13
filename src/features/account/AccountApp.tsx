@@ -1,5 +1,5 @@
-import { Suspense, useEffect, useRef, useState } from "react";
-import { useSuspenseQuery, useQueryClient } from "@tanstack/react-query";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
 import {
   Home,
@@ -7,12 +7,15 @@ import {
   CalendarDays,
   WalletCards,
   GraduationCap,
-  CircleUserRound,
   Sparkles,
+  MessageCircle,
 } from "lucide-react";
-import { Button, IconButton } from "@/components/ailem/primitives";
+import { Button } from "@/components/ailem/primitives";
 import { BrandLogo } from "@/components/ailem/BrandLogo";
+import { InboxBellButton } from "@/components/ailem/InboxBellButton";
 import { Orb } from "@/components/ailem/Orb";
+import { resolveMemberAvatarProps } from "@/features/profile/firebaseRepository";
+import { MemberAvatar } from "@/features/profile/MemberAvatar";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { shellQuery } from "@/features/organizer/data";
@@ -29,6 +32,7 @@ import {
 } from "@/features/location/PingUI";
 import { useFamilyPings } from "@/features/location/useFamilyPings";
 import { RealAiScreen } from "@/features/ayla/RealAiScreen";
+import { fetchAylaYouthEnabled } from "@/features/ayla/chat";
 import { AdultMoneyScreen } from "@/features/money/AdultMoneyScreen";
 import { ChildMoneyScreen } from "@/features/money/ChildMoneyScreen";
 import { usePendingMoneyRequestsCount } from "@/features/money/api";
@@ -40,11 +44,13 @@ import {
 } from "@/features/safety/SafetyMapControls";
 import { useFamilySafetyLive, useSafetyContext } from "@/features/safety/api";
 import type { SavedPlaceGeo } from "@/features/safety/types";
+import { useFamilyMessages } from "@/features/messages/useFamilyMessages";
 import { accountQuery } from "./query";
 import { ProfileSheet, type ProfileSheetView } from "./ProfileSheet";
 import { RealInboxSheet } from "./RealInboxSheet";
 import { RealMessagesSheet } from "./RealMessagesSheet";
 import { RealSchoolScreen } from "./RealSchoolScreen";
+import { resolveAccountTabIds } from "./tabs";
 import { useSavedLanguage } from "./UI";
 export function AccountApp() {
   const { data: account } = useSuspenseQuery(shellQuery);
@@ -67,6 +73,7 @@ export function AccountApp() {
     [sosConfirmOpen, setSosConfirmOpen] = useState(false),
     [activeSosOpen, setActiveSosOpen] = useState(false),
     [checkInOpen, setCheckInOpen] = useState(false),
+    [aiPromptRequest, setAiPromptRequest] = useState<{ text: string; nonce: number } | null>(null),
     [mapFocusTarget, setMapFocusTarget] = useState<{
       lat: number;
       lng: number;
@@ -81,6 +88,17 @@ export function AccountApp() {
   useSavedLanguage(account.profile?.language);
   useLiveFamily(account.family?.id ?? "", account.profile?.id ?? "");
   const isAdult = account.membership?.role === "owner" || account.membership?.role === "adult";
+  const youth = account.membership?.role === "child" || account.membership?.role === "teen";
+  const aylaConfigQuery = useQuery({
+    queryKey: ["ayla", "config"],
+    queryFn: fetchAylaYouthEnabled,
+    enabled: Boolean(account.family && account.profile && youth),
+    staleTime: 60_000,
+  });
+  const canUseAi = !youth || (aylaConfigQuery.data ?? true);
+  useEffect(() => {
+    if (!canUseAi && tab === "ai") setTab("home");
+  }, [canUseAi, tab]);
   const pendingMoneyCount = usePendingMoneyRequestsCount(
     account.family?.id ?? "",
     Boolean(account.family?.id && isAdult),
@@ -101,6 +119,21 @@ export function AccountApp() {
     myMemberId: account.membership?.id ?? "",
     myRole: account.membership?.role ?? "child",
     guardians: safetyCtx.guardians,
+    enabled: Boolean(account.family?.id && account.membership?.id),
+  });
+  const guardianChildIds = useMemo(
+    () =>
+      safetyCtx.guardians
+        .filter((g) => g.guardian_member_id === account.membership?.id)
+        .map((g) => g.child_member_id),
+    [safetyCtx.guardians, account.membership?.id],
+  );
+  const messagesState = useFamilyMessages({
+    familyId: account.family?.id ?? "",
+    memberId: account.membership?.id ?? "",
+    memberRole: account.membership?.role ?? "child",
+    members: account.members,
+    guardianChildIds,
     enabled: Boolean(account.family?.id && account.membership?.id),
   });
   useEffect(() => {
@@ -130,16 +163,22 @@ export function AccountApp() {
     };
   }, []);
   if (!account.family || !account.profile) return <Navigate to="/family" replace />;
-  const youth = account.membership?.role === "child" || account.membership?.role === "teen";
-  const tabs = [
-    { id: "home" as const, icon: Home },
-    { id: "map" as const, icon: Map },
-    { id: "ai" as const, icon: Sparkles },
-    { id: "calendar" as const, icon: CalendarDays },
-    youth
-      ? { id: "school" as const, icon: GraduationCap }
-      : { id: "finance" as const, icon: WalletCards },
-  ];
+  const tabIcons = {
+    home: Home,
+    map: Map,
+    ai: Sparkles,
+    calendar: CalendarDays,
+    school: GraduationCap,
+    finance: WalletCards,
+  } as const;
+  const tabs = resolveAccountTabIds(account.membership?.role, canUseAi).map((id) => ({
+    id,
+    icon: tabIcons[id],
+  }));
+  const activeTabIndex = Math.max(
+    0,
+    tabs.findIndex((item) => item.id === tab),
+  );
   const isMap = tab === "map";
   return (
     <div ref={shellRef} className="app-shell atmosphere">
@@ -166,6 +205,7 @@ export function AccountApp() {
             unreadAlertsCount={safety.unreadAlertsCount}
             alerts={safety.alerts}
             focusTarget={mapFocusTarget}
+            accountMembers={account.members}
           />
         )}
       </div>
@@ -274,17 +314,20 @@ export function AccountApp() {
         )}
       >
         {!isMap && (
-          <header className="flex shrink-0 items-center justify-between px-5 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
-            <BrandLogo size={36} />
-            <IconButton
-              icon={CircleUserRound}
-              label={t("profile.open")}
-              onClick={() => {
-                setProfileInitialView("profile");
-                setProfile(true);
-              }}
-            />
-          </header>
+          <AccountAppHeader
+            account={account}
+            unreadAlertsCount={safety.unreadAlertsCount}
+            unreadMessagesCount={messagesState.unreadThreadsCount}
+            onOpenInbox={() => setAlertsOpen(true)}
+            onOpenMessages={() => {
+              setMessagesInitialMemberId(null);
+              setMessagesOpen(true);
+            }}
+            onOpenProfile={() => {
+              setProfileInitialView("profile");
+              setProfile(true);
+            }}
+          />
         )}
         <main
           className={
@@ -308,21 +351,42 @@ export function AccountApp() {
                 setTab("finance");
               }}
               onOpenChildMoney={() => setChildMoneyOpen(true)}
-              onOpenInbox={() => setAlertsOpen(true)}
-              unreadAlertsCount={safety.unreadAlertsCount}
-              onOpenMessages={() => {
-                setMessagesInitialMemberId(null);
-                setMessagesOpen(true);
-              }}
-              onGoToAi={() => {
-                setAiMounted(true);
-                setTab("ai");
-              }}
+              overlayOpen={
+                profile ||
+                alertsOpen ||
+                messagesOpen ||
+                childMoneyOpen ||
+                sosConfirmOpen ||
+                activeSosOpen ||
+                checkInOpen
+              }
+              onGoToAi={
+                canUseAi
+                  ? (initialPrompt) => {
+                      setAiMounted(true);
+                      if (initialPrompt && initialPrompt.trim()) {
+                        setAiPromptRequest((prev) => ({
+                          text: initialPrompt,
+                          nonce: (prev?.nonce ?? 0) + 1,
+                        }));
+                      }
+                      setTab("ai");
+                    }
+                  : undefined
+              }
             />
           </div>
           <div hidden={tab !== "calendar"}>{calendarMounted && <Calendar account={account} />}</div>
           <div hidden={tab !== "ai"} className="h-full">
-            {aiMounted && <RealAiScreen account={account} />}
+            {aiMounted && (
+              <RealAiScreen
+                account={account}
+                active={tab === "ai"}
+                initialPrompt={aiPromptRequest?.text ?? null}
+                initialPromptNonce={aiPromptRequest?.nonce ?? 0}
+                youthAvailable={canUseAi}
+              />
+            )}
           </div>
           <div hidden={tab !== "finance"}>
             {financeMounted && !youth && <AdultMoneyScreen account={account} />}
@@ -331,10 +395,14 @@ export function AccountApp() {
             {tab === "school" && youth && (
               <RealSchoolScreen
                 child={account.membership?.role === "child"}
-                onGoToAi={() => {
-                  setAiMounted(true);
-                  setTab("ai");
-                }}
+                onGoToAi={
+                  canUseAi
+                    ? () => {
+                        setAiMounted(true);
+                        setTab("ai");
+                      }
+                    : undefined
+                }
               />
             )}
           </div>
@@ -351,7 +419,7 @@ export function AccountApp() {
             aria-label={t("nav.label")}
             className={cn(
               "pointer-events-auto relative grid rounded-[28px] p-1.5 shadow-float",
-              isMap ? "bg-white/90 backdrop-blur-md" : "bg-white",
+              isMap ? "bg-card/90 backdrop-blur-md" : "bg-card",
             )}
             style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
           >
@@ -359,7 +427,7 @@ export function AccountApp() {
               className="absolute inset-y-1.5 left-1.5 rounded-[22px] bg-mint"
               style={{
                 width: `calc((100% - 12px) / ${tabs.length})`,
-                transform: `translateX(${tabs.findIndex((item) => item.id === tab) * 100}%)`,
+                transform: `translateX(${activeTabIndex * 100}%)`,
                 transition: "transform var(--dur-regular) var(--ease-spring)",
               }}
               aria-hidden
@@ -452,6 +520,7 @@ export function AccountApp() {
           <RealInboxSheet
             open={alertsOpen}
             onClose={() => setAlertsOpen(false)}
+            familyId={account.family.id}
             alerts={safety.alerts}
             members={account.members}
             places={safetyCtx.places}
@@ -468,6 +537,8 @@ export function AccountApp() {
             onClose={() => setMessagesOpen(false)}
             account={account}
             initialMemberId={messagesInitialMemberId}
+            guardianChildIds={guardianChildIds}
+            messagesState={messagesState}
           />
         </>
       )}
@@ -477,6 +548,14 @@ export function AccountApp() {
             onClose={() => setProfile(false)}
             initialView={profileInitialView}
             places={safetyCtx.places}
+            onOpenMessage={(memberId) => {
+              setMessagesInitialMemberId(memberId);
+              setMessagesOpen(true);
+            }}
+            onShowOnMap={() => {
+              setMapMounted(true);
+              setTab("map");
+            }}
           />
         </Suspense>
       )}
@@ -487,13 +566,104 @@ function ConnectedProfile({
   onClose,
   initialView,
   places,
+  onOpenMessage,
+  onShowOnMap,
 }: {
   onClose: () => void;
   initialView: ProfileSheetView;
   places: readonly SavedPlaceGeo[];
+  onOpenMessage?: (memberId: string) => void;
+  onShowOnMap?: (memberId: string) => void;
 }) {
   const { data } = useSuspenseQuery(accountQuery);
   return (
-    <ProfileSheet open onClose={onClose} account={data} initialView={initialView} places={places} />
+    <ProfileSheet
+      open
+      onClose={onClose}
+      account={data}
+      initialView={initialView}
+      places={places}
+      onOpenMessage={onOpenMessage}
+      onShowOnMap={onShowOnMap}
+    />
+  );
+}
+
+export function AccountAppHeader({
+  account,
+  unreadAlertsCount,
+  unreadMessagesCount = 0,
+  onOpenInbox,
+  onOpenMessages,
+  onOpenProfile,
+}: {
+  account: {
+    profile: { display_name: string } | null;
+    family: { id: string } | null;
+    membership: Parameters<typeof resolveMemberAvatarProps>[0] | null;
+  };
+  unreadAlertsCount: number;
+  unreadMessagesCount?: number;
+  onOpenInbox: () => void;
+  onOpenMessages: () => void;
+  onOpenProfile: () => void;
+}) {
+  const { t } = useT();
+  const myAvatar =
+    account.membership && account.family
+      ? resolveMemberAvatarProps(account.membership, "forest", account.family.id)
+      : null;
+
+  return (
+    <header
+      data-testid="account-app-header"
+      className="flex shrink-0 items-center justify-between gap-2 px-5 pb-2 pt-[max(1rem,env(safe-area-inset-top))]"
+    >
+      <BrandLogo size={36} />
+      <div className="flex shrink-0 items-center gap-2">
+        <InboxBellButton
+          count={unreadAlertsCount}
+          onClick={onOpenInbox}
+          className="bg-card text-ink"
+        />
+        <button
+          type="button"
+          data-testid="header-messages-btn"
+          aria-label={t("real.home.openMessages")}
+          onClick={onOpenMessages}
+          className="pressable relative inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-card text-ink shadow-float"
+        >
+          <MessageCircle className="size-5" strokeWidth={1.75} aria-hidden />
+          {unreadMessagesCount > 0 && (
+            <span
+              data-testid="header-messages-unread-badge"
+              aria-label={t("real.messages.unreadBadgeAria").replace(
+                "{n}",
+                String(unreadMessagesCount),
+              )}
+              className="absolute -right-0.5 -top-0.5 flex min-w-[18px] items-center justify-center rounded-full bg-forest px-1 text-[10px] font-bold leading-4 text-primary-foreground ring-2 ring-white"
+            >
+              {unreadMessagesCount > 9 ? "9+" : unreadMessagesCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          data-testid="header-profile-btn"
+          aria-label={t("profile.open")}
+          onClick={onOpenProfile}
+          className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-card shadow-float"
+        >
+          <MemberAvatar
+            name={account.profile?.display_name ?? ""}
+            avatar={myAvatar?.avatar ?? { kind: "initials", color: "forest" }}
+            mapColor={myAvatar?.mapColor ?? "forest"}
+            familyId={myAvatar?.familyId}
+            memberId={myAvatar?.memberId}
+            size={36}
+          />
+        </button>
+      </div>
+    </header>
   );
 }

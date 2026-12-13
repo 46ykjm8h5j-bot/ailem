@@ -220,6 +220,8 @@ export function ProfileHome({
               name={profile.displayName}
               avatar={profile.avatar}
               mapColor={profile.mapColor}
+              familyId={profile.familyId}
+              memberId={profile.id}
               size={112}
               withEditBadge
               onEditClick={() => setEditProfileOpen(true)}
@@ -638,6 +640,7 @@ export function ProfileHome({
         open={editProfileOpen}
         onClose={() => setEditProfileOpen(false)}
         profile={profile}
+        isPersistent={isPersistent}
         onSave={handleSaveProfile}
         onSaveAvatar={handleSaveAvatar}
         onRemoveAvatar={handleRemoveAvatar}
@@ -649,6 +652,7 @@ export function ProfileHome({
         open={emergencyOpen}
         onClose={() => setEmergencyOpen(false)}
         contacts={profile.emergencyContacts}
+        readOnly={isPersistent && profile.role !== "owner" && profile.role !== "adult"}
         onAddContact={handleAddEmergencyContact}
         onUpdateContact={handleUpdateEmergencyContact}
         onDeleteContact={handleDeleteEmergencyContact}
@@ -666,6 +670,7 @@ export function ProfileHome({
       <MyFamily
         open={familyOpen}
         onClose={() => setFamilyOpen(false)}
+        familyId={profile.familyId}
         familyName={profile.familyName}
         myRole={profile.role}
         members={members}
@@ -679,6 +684,8 @@ export function ProfileHome({
         onClose={() => setSelectedMember(null)}
         member={selectedMember}
         myRole={profile.role}
+        myMemberId={profile.id}
+        familyId={profile.familyId}
         onOpenMessage={onOpenMessage}
         onShowOnMap={onShowOnMap}
       />

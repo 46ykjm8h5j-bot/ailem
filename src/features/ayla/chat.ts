@@ -2,7 +2,24 @@ import { auth } from "@/integrations/firebase/firebase";
 import type { AylaProposal, Lang } from "@/integrations/firebase/types";
 
 export type AylaClientErrorCode =
-  "offline" | "rate_limit" | "unauthorized" | "forbidden" | "empty_reply" | "server_error";
+  | "offline"
+  | "rate_limit"
+  | "unauthorized"
+  | "forbidden"
+  | "ayla_unavailable_for_role"
+  | "empty_reply"
+  | "server_error";
+
+export async function fetchAylaYouthEnabled(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/ayla/config", { method: "GET" });
+    if (!res.ok) return true;
+    const json = (await res.json()) as { youthEnabled?: unknown };
+    return typeof json.youthEnabled === "boolean" ? json.youthEnabled : true;
+  } catch {
+    return true;
+  }
+}
 
 export interface StreamAylaCallbacks {
   onDelta: (chunk: string) => void;
@@ -67,6 +84,9 @@ export async function sendAylaChatTurn(params: {
     }
     if (res.status === 401 || code === "unauthorized") {
       return { ok: false, code: "unauthorized" };
+    }
+    if (code === "ayla_unavailable_for_role") {
+      return { ok: false, code: "ayla_unavailable_for_role" };
     }
     if (res.status === 403 || code === "forbidden") {
       return { ok: false, code: "forbidden" };

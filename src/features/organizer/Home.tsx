@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { ListTodo, MessageCircle, Plus, RefreshCw, ShoppingBasket, Sparkles } from "lucide-react";
-import { InboxBellButton } from "@/components/ailem/InboxBellButton";
-import { Avatar, SegmentedControl, Skeleton } from "@/components/ailem/primitives";
+import { Mic, Plus, RefreshCw } from "lucide-react";
+import { Orb } from "@/components/ailem/Orb";
+import { Skeleton } from "@/components/ailem/primitives";
 import { RealMomentsSection } from "@/features/account/RealMomentsSection";
 import type { AccountData } from "@/features/account/functions";
-import { initials } from "@/features/account/rules";
+import { resolveMemberAvatarProps } from "@/features/profile/firebaseRepository";
+import { MemberAvatar } from "@/features/profile/MemberAvatar";
+import type { MapColor } from "@/features/profile/types";
 import { AdultPendingRequestsBanner } from "@/features/money/AdultMoneyScreen";
 import { ChildMoneyHomeCard } from "@/features/money/ChildMoneyScreen";
 import { Sticker } from "@/features/stickers/Sticker";
 import { useT } from "@/i18n";
+import { localizedDate } from "@/lib/calendar";
 import { dayPart } from "@/lib/greeting";
 import { cn } from "@/lib/utils";
 import { EventDetails } from "./Calendar";
@@ -23,15 +26,27 @@ import { organizerQuery, type LoadedEvent, type TaskRow } from "./data";
 import {
   canEditHomeEvent,
   dismissHomeHint,
+  getContextualAylaSuggestions,
   isHomeHintDismissed,
   readPrunedDoneMap,
+  resolveGreetingName,
   setEventDone,
   type DoneEntry,
 } from "./homeEvents";
-import { addDate, expandEvent, instantRange, todayInZone, type Occurrence } from "./time";
+import {
+  addDate,
+  expandEvent,
+  instantRange,
+  localFields,
+  todayInZone,
+  type Occurrence,
+} from "./time";
+
+export const AYLA_ENABLED_FOR_YOUTH = true;
+export const MOMENTS_ENABLED = false;
 
 const PULL_TRIGGER = 64;
-const MEMBER_TONES = ["mint", "blue", "peach"] as const;
+const MEMBER_COLORS: readonly MapColor[] = ["mint", "sky", "coral", "amber", "forest", "rose"];
 
 const isReducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -42,9 +57,7 @@ export function RealHome({
   pendingMoneyCount = 0,
   onOpenFinance,
   onOpenChildMoney,
-  onOpenInbox,
-  unreadAlertsCount = 0,
-  onOpenMessages,
+  overlayOpen = false,
   onGoToAi,
 }: {
   account: AccountData;
@@ -52,12 +65,13 @@ export function RealHome({
   pendingMoneyCount?: number;
   onOpenFinance?: () => void;
   onOpenChildMoney?: () => void;
+  overlayOpen?: boolean;
   onOpenInbox?: () => void;
   unreadAlertsCount?: number;
   onOpenMessages?: () => void;
-  onGoToAi?: () => void;
+  onGoToAi?: (initialPrompt?: string) => void;
 }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const navigate = useNavigate();
   const [mode, setMode] = useState<"mine" | "family">("mine");
   const [quick, setQuick] = useState(false);
@@ -228,12 +242,42 @@ export function RealHome({
     (rootRef.current?.closest(".tab-panel") as HTMLElement | null);
 
   const busy = eventsQ.isPending || tasksQ.isPending;
-  const greeting = dayPart(new Date().getHours());
+  const currentHour = (() => {
+    const hh = Number.parseInt(localFields(new Date().toISOString(), zone).time.slice(0, 2), 10);
+    return Number.isFinite(hh) ? hh : new Date().getHours();
+  })();
+  const greeting = dayPart(currentHour);
   const selected = chosen ? events.find((e) => e.id === chosen.event.id) : undefined;
   const displayName = account.profile?.display_name ?? "";
+  const greetingName = resolveGreetingName(displayName, account.membership?.nickname);
   const activeMembers = account.members.filter((m) => m.status === "active");
   const hasAnyDoneOnDevice = Object.keys(doneMap).length > 0;
   const showDeviceNote = hasAnyDoneOnDevice && !deviceNoteDismissed;
+  const showAylaStrip = Boolean(onGoToAi) && (!isYouth || AYLA_ENABLED_FOR_YOUTH);
+  const anySheetOpen =
+    overlayOpen ||
+    quick ||
+    createEventOpen ||
+    Boolean(editingEvent) ||
+    inlineRecordKind !== null ||
+    Boolean(chosen && selected);
+
+  const groceriesLoadedAndEmpty =
+    !isYouth &&
+    effectiveMode === "family" &&
+    listsQ.isSuccess &&
+    (!main || (itemsQ.isSuccess && groceries.length === 0));
+
+  const aylaSuggestions = useMemo(
+    () =>
+      getContextualAylaSuggestions({
+        isYouth,
+        hour: currentHour,
+        groceriesLoadedAndEmpty,
+        openTasksCount: tasks.length,
+      }),
+    [isYouth, currentHour, groceriesLoadedAndEmpty, tasks.length],
+  );
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (isReducedMotion()) return;
@@ -266,7 +310,7 @@ export function RealHome({
       aria-live="polite"
     >
       {(pull > 0 || refreshing) && (
-        <span className="inline-flex size-8 items-center justify-center rounded-full bg-white shadow-soft">
+        <span className="inline-flex size-8 items-center justify-center rounded-full bg-card shadow-soft">
           <RefreshCw
             className={cn("size-4", refreshing && !isReducedMotion() && "refresh-spin")}
             style={refreshing ? undefined : { transform: `rotate(${pull * 3}deg)` }}
@@ -278,68 +322,158 @@ export function RealHome({
     </div>
   );
 
+  const formattedFullDate = localizedDate(today, lang, {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  });
+
   const greetingHeader = (
-    <div className="space-y-2.5">
-      <div className="flex items-center gap-3">
-        <Avatar initials={initials(displayName)} tone="mint" size={44} />
-        <div className="min-w-0 flex-1">
-          <h1 className="break-words text-[22px] font-extrabold leading-tight tracking-[-0.03em] text-ink">
-            {isYouth
-              ? t(`youth.${youthTone}.greeting`).replace("{name}", displayName)
-              : t(`home.greeting.${greeting}`).replace("{name}", displayName)}
-          </h1>
-          {account.family?.name && (
-            <span
-              data-testid="home-family-chip"
-              className="mt-1 inline-flex max-w-full items-center truncate rounded-full bg-surface px-2.5 py-0.5 text-xs font-semibold text-muted-foreground"
-            >
+    <div className="space-y-1">
+      <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-muted-foreground">
+        <span className="shrink-0">{formattedFullDate}</span>
+        {account.family?.name && (
+          <>
+            <span aria-hidden>·</span>
+            <span data-testid="home-family-chip" className="min-w-0 truncate">
               {account.family.name}
             </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <InboxBellButton count={unreadAlertsCount} onClick={onOpenInbox} />
-          <button
-            type="button"
-            data-testid="home-messages-btn"
-            aria-label={t("real.home.openMessages")}
-            onClick={onOpenMessages}
-            className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-ink shadow-float"
-          >
-            <MessageCircle className="size-5" strokeWidth={1.75} aria-hidden />
-          </button>
-        </div>
+            <Sticker name="house" size={16} className="shrink-0" />
+          </>
+        )}
       </div>
 
-      {/* At most ONE non-wrapping suggestion chip for Ayla */}
-      {onGoToAi && (
-        <div className="flex min-w-0">
-          <button
-            type="button"
-            data-testid="home-ayla-suggestion"
-            onClick={onGoToAi}
-            className="pressable inline-flex max-w-full min-h-10 items-center gap-2 overflow-hidden whitespace-nowrap rounded-full bg-mint px-3.5 text-sm font-semibold text-forest"
-          >
-            <Sparkles className="size-3.5 shrink-0 text-forest" strokeWidth={2} aria-hidden />
-            <span className="truncate">
-              {isYouth ? t(`youth.${youthTone}.plan`) : t("home.suggest.plan")}
-            </span>
-          </button>
+      <p className="text-[15px] font-medium text-muted-foreground">
+        {isYouth ? t(`real.home.greetPrefix.${youthTone}`) : t(`real.home.greetPrefix.${greeting}`)}
+      </p>
+      <h1
+        data-testid="home-greeting-name"
+        className="truncate text-[28px] font-extrabold leading-[1.15] tracking-[-0.03em] text-ink"
+      >
+        {greetingName}
+      </h1>
+    </div>
+  );
+
+  const aylaStrip = showAylaStrip && (
+    <div className="space-y-2.5" data-testid="home-ayla-strip-section">
+      <button
+        type="button"
+        data-testid="home-ayla-strip"
+        onClick={() => onGoToAi?.()}
+        className="pressable flex h-14 w-full items-center gap-3 rounded-full border border-hairline bg-card px-3.5 text-left shadow-soft"
+      >
+        <Orb state="idle" size={28} />
+        <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-muted-foreground">
+          {t("real.home.aylaPlaceholder")}
+        </span>
+        <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-surface text-forest">
+          <Mic className="size-4" strokeWidth={2} aria-hidden />
+        </span>
+      </button>
+
+      {aylaSuggestions.length > 0 && (
+        <div
+          data-testid="home-ayla-chips-row"
+          className="no-scrollbar flex flex-nowrap gap-2 overflow-x-auto pb-0.5"
+        >
+          {aylaSuggestions.slice(0, 2).map((chip) => (
+            <button
+              type="button"
+              key={chip.id}
+              data-testid={`home-ayla-suggestion-${chip.id}`}
+              onClick={() => onGoToAi?.(t(chip.promptKey))}
+              className="pressable inline-flex min-h-9 shrink-0 items-center whitespace-nowrap rounded-full border border-hairline bg-surface px-3.5 py-1.5 text-[13px] font-semibold text-ink"
+            >
+              {t(chip.labelKey)}
+            </button>
+          ))}
         </div>
       )}
     </div>
   );
 
+  const adultScopeSwitch = (
+    <div
+      role="tablist"
+      aria-label={t("cal.today")}
+      className="relative grid h-9 min-w-[164px] grid-cols-2 rounded-full bg-surface-strong p-0.5"
+    >
+      <span
+        className="absolute inset-y-0.5 left-0.5 rounded-full bg-card shadow-soft"
+        style={{
+          width: "calc((100% - 4px) / 2)",
+          transform: `translateX(${mode === "family" ? 100 : 0}%)`,
+          transition: "transform var(--dur-regular) var(--ease-spring)",
+        }}
+        aria-hidden
+      />
+      {(
+        [
+          { value: "mine", label: t("seg.myDay") },
+          { value: "family", label: t("seg.ourFamily") },
+        ] as const
+      ).map((opt) => {
+        const selectedOpt = mode === opt.value;
+        return (
+          <button
+            type="button"
+            key={opt.value}
+            role="tab"
+            aria-selected={selectedOpt}
+            onClick={() => setMode(opt.value)}
+            className={cn(
+              "pressable relative z-10 flex h-8 items-center justify-center whitespace-nowrap rounded-full px-2.5 text-xs font-semibold",
+              selectedOpt ? "text-forest" : "text-muted-foreground",
+            )}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const familyMembersStrip =
+    mode === "family" && activeMembers.length > 0 ? (
+      <div
+        data-testid="home-members-strip"
+        className="no-scrollbar -mx-5 flex gap-3.5 overflow-x-auto px-5 pb-1"
+      >
+        {activeMembers.map((m, idx) => {
+          const avatarProps = resolveMemberAvatarProps(
+            m,
+            MEMBER_COLORS[idx % MEMBER_COLORS.length]!,
+            familyId,
+          );
+          return (
+            <div key={m.id} className="flex w-[72px] shrink-0 flex-col items-center gap-1.5">
+              <MemberAvatar
+                name={avatarProps.name}
+                avatar={avatarProps.avatar}
+                mapColor={avatarProps.mapColor}
+                familyId={avatarProps.familyId}
+                memberId={avatarProps.memberId}
+                size={54}
+              />
+              <span className="w-full truncate text-center text-xs font-semibold text-ink">
+                {resolveGreetingName(m.display_name, m.nickname) || m.display_name}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    ) : null;
+
   const tasksCard = (
     <HomeSection
       title={t("home.tasks")}
-      icon={ListTodo}
       count={tasks.length}
       action={
         <button
           type="button"
           onClick={() => navigate({ to: "/tasks" })}
-          className="pressable min-h-11 rounded-full px-3 text-sm font-semibold text-forest"
+          className="pressable min-h-11 rounded-full px-2.5 text-sm font-semibold text-forest"
         >
           {t("home.seeAll")}
         </button>
@@ -348,24 +482,25 @@ export function RealHome({
       {tasks.length === 0 ? (
         <div
           data-testid="home-tasks-empty"
-          className="flex flex-col items-center gap-2.5 rounded-[20px] bg-white p-4 text-center shadow-soft"
+          className="flex min-h-12 items-center gap-3 rounded-[20px] border border-hairline bg-card px-4 py-1.5 shadow-soft"
         >
-          <Sticker name="check" size={38} />
-          <p className="text-sm font-medium text-muted-foreground">{t("real.home.emptyTasks")}</p>
+          <Sticker name="check" size={24} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">
+            {t("real.home.emptyTasksShort")}
+          </span>
           <button
             type="button"
             data-testid="home-empty-add-task"
             onClick={() => setInlineRecordKind("task")}
-            className="pressable inline-flex min-h-11 items-center gap-1.5 rounded-full bg-mint px-4 text-sm font-semibold text-forest"
+            className="pressable inline-flex min-h-11 shrink-0 items-center whitespace-nowrap px-2 text-sm font-semibold text-forest"
           >
-            <Plus className="size-4" strokeWidth={2.2} aria-hidden />
-            <span>{t("real.home.addTask")}</span>
+            {t("real.home.addShort")}
           </button>
         </div>
       ) : (
         <div
           data-testid="home-tasks-card"
-          className="divide-y divide-hairline rounded-[20px] bg-white p-4 shadow-soft"
+          className="divide-y divide-hairline rounded-[20px] border border-hairline bg-card p-4 shadow-soft"
         >
           {tasks.slice(0, 3).map((task) => (
             <div className="py-1.5 first:pt-0 last:pb-0" key={task.id}>
@@ -392,23 +527,24 @@ export function RealHome({
 
   const floatingAddAndSheets = (
     <>
-      {/* ONE floating "+" button above bottom nav */}
-      <button
-        type="button"
-        data-testid="home-floating-add-btn"
-        aria-label={t("real.home.quickAddAria")}
-        onClick={() => setQuick(true)}
-        className="pressable calendar-add-dock inline-flex size-14 items-center justify-center rounded-full bg-forest text-white shadow-float"
-      >
-        <Plus className="size-6" strokeWidth={2.4} aria-hidden />
-      </button>
+      {!anySheetOpen && (
+        <button
+          type="button"
+          data-testid="home-floating-add-btn"
+          aria-label={t("real.home.quickAddAria")}
+          onClick={() => setQuick(true)}
+          className="pressable calendar-add-dock inline-flex size-[52px] items-center justify-center rounded-full bg-forest text-primary-foreground shadow-float"
+        >
+          <Plus className="size-6" strokeWidth={2.4} aria-hidden />
+        </button>
+      )}
 
       {quick && (
         <QuickAdd
           account={account}
           date={today}
           onClose={() => setQuick(false)}
-          {...(onGoToAi ? { onAskAyla: onGoToAi } : {})}
+          {...(onGoToAi ? { onAskAyla: () => onGoToAi() } : {})}
         />
       )}
       {createEventOpen && (
@@ -446,21 +582,22 @@ export function RealHome({
         ref={rootRef}
         data-testid="real-youth-home"
         data-child={isChild}
-        className="youth-experience min-h-full space-y-4 pb-24"
+        className="youth-experience min-h-full space-y-5 pb-28"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
       >
         {pullIndicator}
         {greetingHeader}
-        <RealMomentsSection />
+        {aylaStrip}
+        {MOMENTS_ENABLED && <RealMomentsSection />}
 
         <ErrorNotice error={op.error} />
 
         {busy ? (
           <HomeSkeleton label={t("home.loading")} />
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-5">
             {eventsQ.isError && <ErrorNotice error="load" onRetry={() => void eventsQ.refetch()} />}
             {tasksQ.isError && <ErrorNotice error="load" onRetry={() => void tasksQ.refetch()} />}
 
@@ -475,12 +612,10 @@ export function RealHome({
               onOpenSettings={handleOpenSettings}
               onAddEvent={() => setCreateEventOpen(true)}
               onSeeAll={onCalendar}
-              sectionTitle={t("school.schedule")}
+              sectionTitle={t("cal.today")}
               deviceNoteVisible={showDeviceNote}
               onDismissDeviceNote={handleDismissDeviceNote}
             />
-
-            {tasksCard}
 
             {familyId && member && onOpenChildMoney && (
               <ChildMoneyHomeCard
@@ -489,6 +624,8 @@ export function RealHome({
                 onOpen={onOpenChildMoney}
               />
             )}
+
+            {tasksCard}
           </div>
         )}
 
@@ -502,56 +639,28 @@ export function RealHome({
     <div
       ref={rootRef}
       data-testid="real-adult-home"
-      className="space-y-4 pb-24"
+      className="space-y-5 pb-28"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
       {pullIndicator}
       {greetingHeader}
+      {aylaStrip}
 
       {busy ? (
         <HomeSkeleton label={t("home.loading")} />
       ) : (
-        <div className="space-y-4">
-          {/* Moments card, compact */}
-          <RealMomentsSection />
+        <div className="space-y-5">
+          {MOMENTS_ENABLED && <RealMomentsSection />}
 
           {pendingMoneyCount > 0 && onOpenFinance && (
             <AdultPendingRequestsBanner count={pendingMoneyCount} onOpenFinance={onOpenFinance} />
           )}
 
-          {/* Scope switch (Mine / Family) */}
-          <SegmentedControl
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: "mine", label: t("seg.myDay") },
-              { value: "family", label: t("seg.ourFamily") },
-            ]}
-          />
-
           <ErrorNotice error={op.error} />
 
-          <div key={mode} className="scope-in space-y-4">
-            {/* Active family members strip on Family scope */}
-            {mode === "family" && activeMembers.length > 0 && (
-              <div className="no-scrollbar -mx-5 flex gap-3.5 overflow-x-auto px-5 pb-1">
-                {activeMembers.map((m, idx) => (
-                  <div key={m.id} className="flex w-[72px] shrink-0 flex-col items-center gap-1.5">
-                    <Avatar
-                      initials={initials(m.display_name)}
-                      tone={MEMBER_TONES[idx % MEMBER_TONES.length]!}
-                      size={54}
-                    />
-                    <span className="w-full truncate text-center text-xs font-semibold text-ink">
-                      {m.display_name}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
+          <div key={mode} className="scope-in space-y-5">
             {eventsQ.isError && <ErrorNotice error="load" onRetry={() => void eventsQ.refetch()} />}
             {tasksQ.isError && <ErrorNotice error="load" onRetry={() => void tasksQ.refetch()} />}
 
@@ -566,7 +675,9 @@ export function RealHome({
               onOpenSettings={handleOpenSettings}
               onAddEvent={() => setCreateEventOpen(true)}
               onSeeAll={onCalendar}
-              sectionTitle={t("home.calendar")}
+              sectionTitle={t("cal.today")}
+              headerRight={adultScopeSwitch}
+              afterHeaderSlot={familyMembersStrip}
               deviceNoteVisible={showDeviceNote}
               onDismissDeviceNote={handleDismissDeviceNote}
             />
@@ -583,13 +694,12 @@ export function RealHome({
             {mode === "family" && (
               <HomeSection
                 title={t("home.groceries")}
-                icon={ShoppingBasket}
                 count={groceries.length}
                 action={
                   <button
                     type="button"
                     onClick={() => navigate({ to: "/groceries" })}
-                    className="pressable min-h-11 rounded-full px-3 text-sm font-semibold text-forest"
+                    className="pressable min-h-11 rounded-full px-2.5 text-sm font-semibold text-forest"
                   >
                     {t("home.seeAll")}
                   </button>
@@ -598,12 +708,12 @@ export function RealHome({
                 {groceries.length === 0 ? (
                   <div
                     data-testid="home-groceries-empty"
-                    className="flex flex-col items-center gap-2.5 rounded-[20px] bg-white p-4 text-center shadow-soft"
+                    className="flex min-h-12 items-center gap-3 rounded-[20px] border border-hairline bg-card px-4 py-1.5 shadow-soft"
                   >
-                    <Sticker name="cloche" size={38} />
-                    <p className="text-sm font-medium text-muted-foreground">
-                      {t("real.home.emptyGroceries")}
-                    </p>
+                    <Sticker name="cloche" size={24} className="shrink-0" />
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">
+                      {t("real.home.emptyGroceriesShort")}
+                    </span>
                     <button
                       type="button"
                       data-testid="home-empty-add-grocery"
@@ -614,16 +724,15 @@ export function RealHome({
                           setQuick(true);
                         }
                       }}
-                      className="pressable inline-flex min-h-11 items-center gap-1.5 rounded-full bg-mint px-4 text-sm font-semibold text-forest"
+                      className="pressable inline-flex min-h-11 shrink-0 items-center whitespace-nowrap px-2 text-sm font-semibold text-forest"
                     >
-                      <Plus className="size-4" strokeWidth={2.2} aria-hidden />
-                      <span>{t("real.home.addGrocery")}</span>
+                      {t("real.home.addShort")}
                     </button>
                   </div>
                 ) : (
                   <div
                     data-testid="home-groceries-card"
-                    className="divide-y divide-hairline rounded-[20px] bg-white p-4 shadow-soft"
+                    className="divide-y divide-hairline rounded-[20px] border border-hairline bg-card p-4 shadow-soft"
                   >
                     {groceries.slice(0, 3).map((item) => (
                       <div
@@ -653,14 +762,12 @@ export function RealHome({
 
 function HomeSection({
   title,
-  icon: Icon,
   count,
   action,
   className,
   children,
 }: {
   title: string;
-  icon?: typeof ListTodo;
   count?: number;
   action?: ReactNode;
   className?: string;
@@ -669,12 +776,9 @@ function HomeSection({
   return (
     <section className={className}>
       <div className="mb-2 flex min-h-10 items-center gap-2">
-        {Icon && <Icon className="size-4 text-muted-foreground" strokeWidth={1.75} aria-hidden />}
-        <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-muted-foreground">
-          {title}
-        </h2>
+        <h2 className="text-[17px] font-semibold leading-tight text-ink">{title}</h2>
         {typeof count === "number" && (
-          <span className="rounded-full bg-surface-strong px-2 py-0.5 text-[11px] font-bold tabular-nums text-muted-foreground">
+          <span className="text-[13px] font-medium tabular-nums text-muted-foreground">
             {count}
           </span>
         )}
@@ -689,14 +793,11 @@ function HomeSection({
 function HomeSkeleton({ label }: { label: string }) {
   return (
     <div className="space-y-4" role="status" aria-label={label}>
-      <Skeleton className="h-16 w-full rounded-[20px]" />
-      <Skeleton className="h-12 w-full rounded-full" />
-      {[0, 1].map((i) => (
-        <div key={i} className="space-y-2.5">
-          <Skeleton className="h-4 w-28" />
-          <Skeleton className="h-24 w-full rounded-[20px]" />
-        </div>
-      ))}
+      <Skeleton className="h-28 w-full rounded-[22px]" />
+      <div className="space-y-2">
+        <Skeleton className="h-5 w-24" />
+        <Skeleton className="h-12 w-full rounded-[20px]" />
+      </div>
     </div>
   );
 }

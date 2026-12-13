@@ -3,16 +3,21 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   CalendarDays,
+  CalendarRange,
   Check,
   ChevronLeft,
+  ChevronRight,
+  Clock,
   History,
   ListTodo,
+  MessageSquare,
   Mic,
   Plus,
   Search,
   ShieldAlert,
   ShoppingBasket,
   Square,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -21,11 +26,13 @@ import { Composer } from "@/components/ailem/chat";
 import { Orb, OrbDisconnected, type OrbState } from "@/components/ailem/Orb";
 import { Avatar } from "@/components/ailem/primitives";
 import type { AccountData } from "@/features/account/functions";
+import { resolveGreetingName } from "@/features/organizer/homeEvents";
 import { localFields } from "@/features/organizer/time";
 import { useT } from "@/i18n";
 import type { Dict } from "@/i18n/en";
 import type { AylaMessageRow, AylaProposal } from "@/integrations/firebase/types";
 import { sendAylaChatTurn, type AylaClientErrorCode } from "./chat";
+import { isYouthRole } from "./safety";
 import {
   clearAylaHistory,
   confirmAylaProposal,
@@ -33,6 +40,17 @@ import {
   saveAylaMessage,
   setAylaProposalStatus,
 } from "./confirmAction";
+import {
+  AYLA_RECENT_CHATS_LIMIT,
+  filterMessagesForSessionView,
+  formatAylaSessionDate,
+  isSessionWithinContinueWindow,
+  openSessionView,
+  shouldResetToLandingOnOpen,
+  splitAylaSessions,
+  type AylaSession,
+  type AylaSessionView,
+} from "./sessions";
 import {
   classifyMicAccessError,
   computeRmsLevel,
@@ -51,10 +69,41 @@ import {
 const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-const SUGGESTIONS: Array<{ labelKey: keyof Dict; icon: typeof CalendarDays }> = [
-  { labelKey: "ayla.chip.week", icon: CalendarDays },
-  { labelKey: "ayla.chip.tasks", icon: ListTodo },
-  { labelKey: "ayla.chip.grocery", icon: ShoppingBasket },
+const LANDING_CARDS: Array<{
+  id: "today" | "week" | "tasks" | "grocery";
+  titleKey: keyof Dict;
+  promptKey: keyof Dict;
+  icon: typeof CalendarDays;
+  action: "send" | "prefill";
+}> = [
+  {
+    id: "today",
+    titleKey: "ayla.landing.card.todayTitle",
+    promptKey: "ayla.landing.card.todayPrompt",
+    icon: Sun,
+    action: "send",
+  },
+  {
+    id: "week",
+    titleKey: "ayla.landing.card.weekTitle",
+    promptKey: "ayla.landing.card.weekPrompt",
+    icon: CalendarRange,
+    action: "send",
+  },
+  {
+    id: "tasks",
+    titleKey: "ayla.landing.card.tasksTitle",
+    promptKey: "ayla.landing.card.tasksPrompt",
+    icon: ListTodo,
+    action: "send",
+  },
+  {
+    id: "grocery",
+    titleKey: "ayla.landing.card.groceryTitle",
+    promptKey: "ayla.landing.card.groceryPrompt",
+    icon: ShoppingBasket,
+    action: "prefill",
+  },
 ];
 
 function initialsOf(name: string): string {
@@ -72,6 +121,8 @@ function errorKeyFor(code: AylaClientErrorCode): keyof Dict {
       return "ayla.error.rateLimit";
     case "empty_reply":
       return "ayla.error.empty";
+    case "ayla_unavailable_for_role":
+      return "ayla.error.unavailableForRole";
     case "forbidden":
       return "ayla.error.forbidden";
     default:
@@ -101,6 +152,8 @@ function voiceErrorKeyFor(code: VoiceErrorCode): keyof Dict {
       return "ayla.mic.error.tooLong";
     case "too_large":
       return "ayla.mic.error.tooLarge";
+    case "ayla_unavailable_for_role":
+      return "ayla.error.unavailableForRole";
     case "forbidden":
       return "ayla.error.forbidden";
     default:
@@ -108,13 +161,27 @@ function voiceErrorKeyFor(code: VoiceErrorCode): keyof Dict {
   }
 }
 
-export function RealAiScreen({ account }: { account: AccountData }) {
+export function RealAiScreen({
+  account,
+  active = true,
+  initialPrompt = null,
+  initialPromptNonce = 0,
+  youthAvailable = true,
+}: {
+  account: AccountData;
+  active?: boolean;
+  initialPrompt?: string | null;
+  initialPromptNonce?: number;
+  youthAvailable?: boolean;
+}) {
   const { t, lang } = useT();
   const qc = useQueryClient();
   const userId = account.profile?.id ?? "";
   const familyId = account.family?.id ?? "";
   const memberId = account.membership?.id ?? "";
   const displayName = account.profile?.display_name ?? "";
+  const nickname = account.membership?.nickname ?? null;
+  const firstName = resolveGreetingName(displayName, nickname);
   const timezone = account.profile?.timezone ?? "Asia/Baku";
 
   const [draft, setDraft] = useState("");
@@ -132,7 +199,7 @@ export function RealAiScreen({ account }: { account: AccountData }) {
   const [streamingSafety, setStreamingSafety] = useState<string | null>(null);
   const [streamingProposal, setStreamingProposal] = useState<AylaProposal | null>(null);
   const [pendingUserMsg, setPendingUserMsg] = useState<AylaMessageRow | null>(null);
-  const [sessionCutoff, setSessionCutoff] = useState<string | null>(null);
+  const [sessionView, setSessionView] = useState<AylaSessionView>({ kind: "landing" });
   const [sheetOpen, setSheetOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -143,6 +210,20 @@ export function RealAiScreen({ account }: { account: AccountData }) {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLInputElement>(null);
+  const appliedPromptNonceRef = useRef(0);
+  const lastInteractionRef = useRef<number>(Date.now());
+  const prevActiveRef = useRef<boolean>(active);
+
+  useEffect(() => {
+    if (!initialPrompt || initialPromptNonce <= appliedPromptNonceRef.current) return;
+    appliedPromptNonceRef.current = initialPromptNonce;
+    lastInteractionRef.current = Date.now();
+    setSessionView({ kind: "landing" });
+    setErrorCode(null);
+    setVoiceErrorCode(null);
+    setDraft(initialPrompt);
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  }, [initialPrompt, initialPromptNonce]);
   const abortRef = useRef<AbortController | null>(null);
   const transcribeAbortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -200,15 +281,26 @@ export function RealAiScreen({ account }: { account: AccountData }) {
 
   const savedMessages = useMemo(() => messagesQuery.data ?? [], [messagesQuery.data]);
 
+  const untitledLabel = t("ayla.session.untitled");
+  const sessions = useMemo(
+    () => splitAylaSessions(savedMessages, untitledLabel),
+    [savedMessages, untitledLabel],
+  );
+  const latestSession = sessions[0] ?? null;
+  const showContinueCard = isSessionWithinContinueWindow(latestSession);
+  const recentSessions = useMemo(() => sessions.slice(0, AYLA_RECENT_CHATS_LIMIT), [sessions]);
+
   const visibleMessages = useMemo(() => {
-    const base = sessionCutoff
-      ? savedMessages.filter((m) => m.created_at > sessionCutoff)
-      : savedMessages;
-    if (pendingUserMsg && !base.some((m) => m.id === pendingUserMsg.id)) {
+    const base = filterMessagesForSessionView(savedMessages, sessionView);
+    if (
+      pendingUserMsg &&
+      sessionView.kind !== "readonly" &&
+      !base.some((m) => m.id === pendingUserMsg.id)
+    ) {
       return [...base, pendingUserMsg];
     }
     return base;
-  }, [savedMessages, sessionCutoff, pendingUserMsg]);
+  }, [savedMessages, sessionView, pendingUserMsg]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -281,16 +373,38 @@ export function RealAiScreen({ account }: { account: AccountData }) {
   const listening = voicePhase === "listening";
   const voiceThinking = voicePhase === "thinking";
   const busy = thinking || voiceThinking;
+  const isReadOnlySession = sessionView.kind === "readonly";
   const orbState: OrbState = listening
     ? "listening"
     : thinking || voiceThinking
       ? "thinking"
       : "idle";
-  const inConversation = visibleMessages.length > 0 || thinking || Boolean(streamingText);
+  const inConversation =
+    sessionView.kind !== "landing" ||
+    visibleMessages.length > 0 ||
+    thinking ||
+    Boolean(streamingText);
+
+  useEffect(() => {
+    const prev = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (
+      shouldResetToLandingOnOpen({
+        prevActive: prev,
+        active,
+        busy,
+        lastInteractionMs: lastInteractionRef.current,
+      })
+    ) {
+      setErrorCode(null);
+      setVoiceErrorCode(null);
+      setSessionView({ kind: "landing" });
+    }
+  }, [active, busy]);
 
   const send = async (rawText: string) => {
     const text = rawText.trim();
-    if (busy || !text || !userId || !familyId) return;
+    if (busy || isReadOnlySession || !text || !userId || !familyId) return;
 
     if (!online) {
       setErrorCode("offline");
@@ -298,12 +412,21 @@ export function RealAiScreen({ account }: { account: AccountData }) {
       return;
     }
 
+    lastInteractionRef.current = Date.now();
     setErrorCode(null);
     setVoiceErrorCode(null);
     setClearedBanner(false);
     setDraft("");
     setLastFailedDraft(text);
     setAtBottom(true);
+
+    const recentHistory = visibleMessages.slice(-6).map((m) => ({ role: m.role, text: m.text }));
+    if (sessionView.kind === "landing") {
+      setSessionView({
+        kind: "active_new",
+        excludedIds: new Set(savedMessages.map((m) => m.id)),
+      });
+    }
 
     const userMsg: AylaMessageRow = {
       id: crypto.randomUUID(),
@@ -314,8 +437,6 @@ export function RealAiScreen({ account }: { account: AccountData }) {
       safety_notice: false,
       created_at: new Date().toISOString(),
     };
-
-    const recentHistory = visibleMessages.slice(-6).map((m) => ({ role: m.role, text: m.text }));
 
     setPendingUserMsg(userMsg);
     setThinking(true);
@@ -444,7 +565,7 @@ export function RealAiScreen({ account }: { account: AccountData }) {
     setClearing(true);
     try {
       await clearAylaHistory(userId);
-      setSessionCutoff(null);
+      setSessionView({ kind: "landing" });
       setPendingUserMsg(null);
       setConfirmClear(false);
       setClearedBanner(true);
@@ -706,7 +827,7 @@ export function RealAiScreen({ account }: { account: AccountData }) {
     setVoicePhase("explain");
   };
 
-  const startNewChat = () => {
+  const resetToLanding = () => {
     abortRef.current?.abort();
     cancelVoiceFlow();
     setThinking(false);
@@ -716,10 +837,72 @@ export function RealAiScreen({ account }: { account: AccountData }) {
     setPendingUserMsg(null);
     setErrorCode(null);
     setVoiceErrorCode(null);
-    setDraft("");
-    const last = savedMessages[savedMessages.length - 1];
-    setSessionCutoff(last?.created_at ?? new Date().toISOString());
+    setSessionView({ kind: "landing" });
   };
+
+  const startNewChat = () => {
+    resetToLanding();
+    setDraft("");
+    lastInteractionRef.current = Date.now();
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  };
+
+  const handleOpenSession = (session: AylaSession) => {
+    abortRef.current?.abort();
+    cancelVoiceFlow();
+    setThinking(false);
+    setStreamingText("");
+    setStreamingProposal(null);
+    setStreamingSafety(null);
+    setPendingUserMsg(null);
+    setErrorCode(null);
+    setVoiceErrorCode(null);
+    lastInteractionRef.current = Date.now();
+    setAtBottom(true);
+    setSessionView(openSessionView(session, savedMessages));
+  };
+
+  const handleLandingCardClick = (card: (typeof LANDING_CARDS)[number]) => {
+    const prompt = t(card.promptKey);
+    lastInteractionRef.current = Date.now();
+    if (card.action === "prefill") {
+      setErrorCode(null);
+      setDraft(prompt);
+      requestAnimationFrame(() => composerInputRef.current?.focus());
+      return;
+    }
+    void send(prompt);
+  };
+
+  const landingGreeting = firstName
+    ? t("ayla.landing.greeting").replace("{name}", firstName)
+    : t("ai.headline");
+
+  const unavailableForRole =
+    (isYouthRole(account.membership?.role ?? "adult") && !youthAvailable) ||
+    errorCode === "ayla_unavailable_for_role" ||
+    voiceErrorCode === "ayla_unavailable_for_role";
+
+  if (unavailableForRole) {
+    return (
+      <div
+        className="flex h-full flex-col items-center justify-center px-6 text-center"
+        data-testid="real-ai-screen"
+      >
+        <div
+          data-testid="ayla-youth-unavailable"
+          role="status"
+          className="mx-auto flex w-full max-w-[340px] flex-col items-center rounded-3xl border border-hairline bg-card p-6 shadow-soft"
+        >
+          <Orb state="idle" size={72} />
+          <h1 className="mt-4 text-lg font-extrabold text-ink">{t("ai.name")}</h1>
+          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+            {t("ayla.error.unavailableForRole")}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full flex-col" data-testid="real-ai-screen">
@@ -727,9 +910,10 @@ export function RealAiScreen({ account }: { account: AccountData }) {
         <header className="flex shrink-0 items-center gap-2 px-3 pb-2">
           <button
             type="button"
-            aria-label={t("ai.newChat")}
-            onClick={startNewChat}
-            className="pressable inline-flex size-11 items-center justify-center rounded-full bg-white text-ink shadow-soft"
+            aria-label={t("ai.back")}
+            data-testid="ayla-back-btn"
+            onClick={resetToLanding}
+            className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-card text-ink shadow-soft"
           >
             <ChevronLeft className="size-5" strokeWidth={2} />
           </button>
@@ -741,17 +925,32 @@ export function RealAiScreen({ account }: { account: AccountData }) {
               <Orb state={orbState} size={28} />
             ) : (
               <span
-                className="inline-block size-6 rounded-full border border-dashed border-muted-foreground/50 bg-surface"
+                className="inline-block size-6 shrink-0 rounded-full border border-dashed border-muted-foreground/50 bg-surface"
                 aria-hidden
               />
             )}
-            <span className="truncate text-base font-extrabold text-ink">{t("ai.name")}</span>
+            <span className="shrink-0 text-base font-extrabold text-ink">{t("ai.name")}</span>
+            {isReadOnlySession && (
+              <span className="hidden truncate text-xs font-medium text-muted-foreground sm:inline">
+                · {t("ayla.session.pastBadge")}
+              </span>
+            )}
           </div>
           <button
             type="button"
+            onClick={startNewChat}
+            data-testid="ayla-new-chat-btn"
+            className="pressable inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full bg-surface px-3 text-xs font-bold text-ink"
+          >
+            <Plus className="size-3.5" strokeWidth={2.2} aria-hidden />
+            <span>{t("ai.newChat")}</span>
+          </button>
+          <button
+            type="button"
             aria-label={t("ai.history")}
+            data-testid="ayla-history-btn"
             onClick={() => setSheetOpen(true)}
-            className="pressable inline-flex size-11 items-center justify-center rounded-full bg-white text-ink shadow-soft"
+            className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-card text-ink shadow-soft"
           >
             <History className="size-5" strokeWidth={1.8} />
           </button>
@@ -761,8 +960,9 @@ export function RealAiScreen({ account }: { account: AccountData }) {
           <button
             type="button"
             aria-label={t("ai.history")}
+            data-testid="ayla-history-btn"
             onClick={() => setSheetOpen(true)}
-            className="pressable inline-flex size-11 items-center justify-center rounded-full bg-white text-ink shadow-soft"
+            className="pressable inline-flex size-11 items-center justify-center rounded-full bg-card text-ink shadow-soft"
           >
             <History className="size-5" strokeWidth={1.8} />
           </button>
@@ -779,13 +979,13 @@ export function RealAiScreen({ account }: { account: AccountData }) {
           className="h-full overflow-y-auto overscroll-contain px-3"
         >
           {!inConversation ? (
-            <div className="flex min-h-full flex-col items-center pb-6 text-center">
-              <div className="flex w-full flex-1 flex-col items-center justify-center py-4">
+            <div className="mx-auto flex min-h-full w-full max-w-[440px] flex-col items-center pb-6 pt-1">
+              <div className="flex flex-col items-center text-center">
                 <div data-orb={orbState}>
                   {online ? (
-                    <Orb state={orbState} size={144} />
+                    <Orb state={orbState} size={128} />
                   ) : (
-                    <OrbDisconnected size={144} label={t("orb.disconnectedNote")} />
+                    <OrbDisconnected size={128} label={t("orb.disconnectedNote")} />
                   )}
                 </div>
                 {listening && (
@@ -801,27 +1001,116 @@ export function RealAiScreen({ account }: { account: AccountData }) {
                     {t("ayla.mic.transcribing")}
                   </p>
                 )}
-                <h1 className="mt-6 max-w-[330px] text-[28px] font-extrabold leading-[1.16] tracking-[-0.035em] text-ink">
-                  {t("ai.headline")}
+                <h1
+                  data-testid="ayla-landing-greeting"
+                  className="mt-4 max-w-[340px] text-[24px] font-extrabold leading-[1.18] tracking-[-0.03em] text-ink"
+                >
+                  {landingGreeting}
                 </h1>
-                <div className="mt-6 flex w-full max-w-[330px] flex-col items-stretch gap-2.5">
-                  {SUGGESTIONS.map(({ labelKey, icon: Icon }) => (
+              </div>
+
+              <div data-testid="ayla-landing-grid" className="mt-5 grid w-full grid-cols-2 gap-2.5">
+                {LANDING_CARDS.map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      data-testid={`ayla-card-${card.id}`}
+                      onClick={() => handleLandingCardClick(card)}
+                      className="pressable flex min-h-[78px] flex-col items-start justify-between gap-2 rounded-2xl border border-hairline bg-card p-3.5 text-left shadow-soft"
+                    >
+                      <span className="inline-flex size-8 items-center justify-center rounded-full bg-mint text-forest">
+                        <Icon className="size-4" strokeWidth={1.85} aria-hidden />
+                      </span>
+                      <span className="line-clamp-2 text-[13px] font-bold leading-snug text-ink">
+                        {t(card.titleKey)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {showContinueCard && latestSession && (
+                <button
+                  type="button"
+                  data-testid="ayla-continue-card"
+                  onClick={() => handleOpenSession(latestSession)}
+                  className="pressable mt-3.5 flex w-full items-center gap-3 rounded-2xl border border-hairline bg-card p-3.5 text-left shadow-soft"
+                >
+                  <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-mint text-forest">
+                    <Clock className="size-4" strokeWidth={1.85} aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-forest">
+                        {t("ayla.landing.continueTitle")}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {formatAylaSessionDate(latestSession.updatedAt, lang)}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-sm font-medium text-ink">
+                      {latestSession.lastUserSnippet}
+                    </p>
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-bold text-forest">
+                    {t("ayla.landing.continueBtn")}
+                    <ChevronRight className="size-3.5" strokeWidth={2.2} aria-hidden />
+                  </span>
+                </button>
+              )}
+
+              {recentSessions.length > 0 && (
+                <section
+                  aria-label={t("ayla.landing.recentChats")}
+                  data-testid="ayla-recent-chats"
+                  className="mt-5 w-full"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+                    <h2 className="text-[15px] font-semibold text-ink">
+                      {t("ayla.landing.recentChats")}
+                    </h2>
                     <button
                       type="button"
-                      key={labelKey}
-                      onClick={() => void send(t(labelKey))}
-                      className="pressable inline-flex min-h-11 items-center gap-3 rounded-full bg-surface px-4 text-left text-sm font-medium text-ink"
+                      onClick={() => setSheetOpen(true)}
+                      className="pressable min-h-8 text-xs font-semibold text-forest"
                     >
-                      <Icon
-                        className="size-4 shrink-0 text-muted-foreground"
-                        strokeWidth={1.75}
-                        aria-hidden
-                      />
-                      <span>{t(labelKey)}</span>
+                      {t("ayla.landing.seeAll")}
                     </button>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                  <div className="overflow-hidden rounded-2xl border border-hairline bg-card shadow-soft">
+                    {recentSessions.map((session) => (
+                      <button
+                        key={session.id}
+                        type="button"
+                        data-testid="ayla-recent-chat-row"
+                        onClick={() => handleOpenSession(session)}
+                        className="pressable flex min-h-12 w-full items-center gap-3 border-b border-hairline px-3.5 py-2.5 text-left last:border-b-0"
+                      >
+                        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-surface text-muted-foreground">
+                          <MessageSquare className="size-3.5" strokeWidth={1.8} aria-hidden />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold text-ink">{session.title}</p>
+                          <p className="truncate text-xs text-muted-foreground">
+                            {formatAylaSessionDate(session.updatedAt, lang)} ·{" "}
+                            {t("ayla.session.msgCount").replace(
+                              "{n}",
+                              String(session.messageCount),
+                            )}
+                          </p>
+                        </div>
+                        <ChevronRight
+                          className="size-4 shrink-0 text-muted-foreground"
+                          strokeWidth={1.8}
+                          aria-hidden
+                        />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
           ) : (
             <div className="flex flex-col gap-5 pb-4 pt-2" aria-live="polite">
@@ -902,7 +1191,7 @@ export function RealAiScreen({ account }: { account: AccountData }) {
               setAtBottom(true);
               scrollToLatest();
             }}
-            className="pressable msg-in absolute bottom-3 left-1/2 inline-flex min-h-11 -translate-x-1/2 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-bold text-forest shadow-float"
+            className="pressable msg-in absolute bottom-3 left-1/2 inline-flex min-h-11 -translate-x-1/2 items-center gap-1.5 rounded-full bg-card px-4 text-sm font-bold text-forest shadow-float"
           >
             <ArrowDown className="size-4" strokeWidth={2} aria-hidden />
             {t("ai.latest")}
@@ -911,150 +1200,174 @@ export function RealAiScreen({ account }: { account: AccountData }) {
       </div>
 
       <div className="composer-dock shrink-0 px-3 pt-1">
-        {voicePhase === "explain" && (
+        {isReadOnlySession ? (
           <div
-            role="region"
-            aria-label={t("ayla.mic.explainTitle")}
-            data-testid="voice-explain-card"
-            className="msg-in mb-2 rounded-3xl bg-white p-4 shadow-soft"
+            data-testid="ayla-readonly-bar"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-hairline bg-card px-4 py-3 shadow-soft"
           >
-            <div className="flex items-start gap-3">
-              <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-mint text-forest">
-                <Mic className="size-5" strokeWidth={1.8} aria-hidden />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-bold text-ink">{t("ayla.mic.explainTitle")}</p>
-                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                  {t("ayla.mic.explainBody")}
-                </p>
-              </div>
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setVoicePhase("idle")}
-                className="pressable min-h-11 rounded-full bg-surface px-3 text-sm font-bold text-ink"
-              >
-                {t("ayla.mic.cancel")}
-              </button>
-              <button
-                type="button"
-                onClick={() => void startRecording()}
-                className="pressable min-h-11 rounded-full bg-forest px-3 text-sm font-bold text-white"
-              >
-                {t("ayla.mic.allow")}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {voiceErrorCode && (
-          <div
-            role="alert"
-            data-testid="voice-error-banner"
-            className="msg-in mb-2 flex flex-wrap items-center gap-2.5 rounded-3xl bg-pastel-peach px-4 py-3"
-          >
-            <p className="min-w-0 flex-1 text-sm text-ink">{t(voiceErrorKeyFor(voiceErrorCode))}</p>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {voiceErrorCode !== "unsupported" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVoiceErrorCode(null);
-                    void startRecording();
-                  }}
-                  className="pressable min-h-11 shrink-0 rounded-full bg-white px-4 text-sm font-bold text-forest"
-                >
-                  {t("ai.retry")}
-                </button>
-              )}
-              <button
-                type="button"
-                aria-label={t("sheet.close")}
-                onClick={() => setVoiceErrorCode(null)}
-                className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-white/80 text-ink"
-              >
-                <X className="size-4" strokeWidth={2} aria-hidden />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {errorCode && (
-          <div
-            role="alert"
-            className="msg-in mb-2 flex items-center gap-3 rounded-3xl bg-pastel-peach px-4 py-3"
-          >
-            <p className="min-w-0 flex-1 text-sm text-ink">{t(errorKeyFor(errorCode))}</p>
+            <p className="text-xs font-medium text-muted-foreground">
+              {t("ayla.session.readOnly")}
+            </p>
             <button
               type="button"
-              onClick={() => void send(draft || lastFailedDraft)}
-              className="pressable min-h-11 shrink-0 rounded-full bg-white px-4 text-sm font-bold text-forest"
+              data-testid="ayla-readonly-new-chat"
+              onClick={startNewChat}
+              className="pressable inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-forest px-4 text-xs font-bold text-white"
             >
-              {t("ai.retry")}
-            </button>
-          </div>
-        )}
-
-        {listening ? (
-          <div
-            data-testid="voice-recording-bar"
-            className="flex items-center gap-2 rounded-full bg-white p-1.5 pl-2 shadow-float ring-2 ring-accent"
-          >
-            <button
-              type="button"
-              onClick={cancelVoiceFlow}
-              className="pressable min-h-11 shrink-0 rounded-full bg-surface px-3.5 text-sm font-bold text-ink"
-            >
-              {t("ayla.mic.cancel")}
-            </button>
-            <div className="flex min-w-0 flex-1 items-center justify-center gap-2.5 px-1">
-              <AudioLevelMeter level={voiceLevel} label={t("ayla.mic.level")} />
-              <span
-                className="shrink-0 font-mono text-sm font-bold tabular-nums text-ink"
-                aria-live="off"
-              >
-                {formatTimerSeconds(voiceElapsedSec)} / 1:00
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={stopRecording}
-              aria-label={t("ayla.mic.stop")}
-              className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-forest text-white"
-            >
-              <Square className="size-4 fill-current" aria-hidden />
-            </button>
-          </div>
-        ) : voiceThinking ? (
-          <div
-            data-testid="voice-transcribing-bar"
-            role="status"
-            className="flex items-center gap-2 rounded-full bg-white p-1.5 pl-4 shadow-float"
-          >
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-forest">
-              {t("ayla.mic.transcribing")}
-            </span>
-            <button
-              type="button"
-              onClick={cancelVoiceFlow}
-              className="pressable min-h-11 shrink-0 rounded-full bg-surface px-4 text-sm font-bold text-ink"
-            >
-              {t("ayla.mic.cancel")}
+              <Plus className="size-3.5" strokeWidth={2.2} aria-hidden />
+              {t("ayla.session.startNew")}
             </button>
           </div>
         ) : (
-          <Composer
-            inputRef={composerInputRef}
-            placeholder={t("composer.placeholder")}
-            micLabel={t("composer.mic")}
-            sendLabel={t("composer.send")}
-            value={draft}
-            onValueChange={setDraft}
-            onSend={(v) => void send(v)}
-            onMic={handleMic}
-            actionsDisabled={busy}
-          />
+          <>
+            {voicePhase === "explain" && (
+              <div
+                role="region"
+                aria-label={t("ayla.mic.explainTitle")}
+                data-testid="voice-explain-card"
+                className="msg-in mb-2 rounded-3xl bg-card p-4 shadow-soft"
+              >
+                <div className="flex items-start gap-3">
+                  <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-mint text-forest">
+                    <Mic className="size-5" strokeWidth={1.8} aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-ink">{t("ayla.mic.explainTitle")}</p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      {t("ayla.mic.explainBody")}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setVoicePhase("idle")}
+                    className="pressable min-h-11 rounded-full bg-surface px-3 text-sm font-bold text-ink"
+                  >
+                    {t("ayla.mic.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void startRecording()}
+                    className="pressable min-h-11 rounded-full bg-forest px-3 text-sm font-bold text-white"
+                  >
+                    {t("ayla.mic.allow")}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {voiceErrorCode && (
+              <div
+                role="alert"
+                data-testid="voice-error-banner"
+                className="msg-in mb-2 flex flex-wrap items-center gap-2.5 rounded-3xl bg-pastel-peach px-4 py-3"
+              >
+                <p className="min-w-0 flex-1 text-sm text-ink">
+                  {t(voiceErrorKeyFor(voiceErrorCode))}
+                </p>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {voiceErrorCode !== "unsupported" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVoiceErrorCode(null);
+                        void startRecording();
+                      }}
+                      className="pressable min-h-11 shrink-0 rounded-full bg-card px-4 text-sm font-bold text-forest"
+                    >
+                      {t("ai.retry")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={t("sheet.close")}
+                    onClick={() => setVoiceErrorCode(null)}
+                    className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-card/80 text-ink"
+                  >
+                    <X className="size-4" strokeWidth={2} aria-hidden />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {errorCode && (
+              <div
+                role="alert"
+                className="msg-in mb-2 flex items-center gap-3 rounded-3xl bg-pastel-peach px-4 py-3"
+              >
+                <p className="min-w-0 flex-1 text-sm text-ink">{t(errorKeyFor(errorCode))}</p>
+                <button
+                  type="button"
+                  onClick={() => void send(draft || lastFailedDraft)}
+                  className="pressable min-h-11 shrink-0 rounded-full bg-card px-4 text-sm font-bold text-forest"
+                >
+                  {t("ai.retry")}
+                </button>
+              </div>
+            )}
+
+            {listening ? (
+              <div
+                data-testid="voice-recording-bar"
+                className="flex items-center gap-2 rounded-full bg-card p-1.5 pl-2 shadow-float ring-2 ring-accent"
+              >
+                <button
+                  type="button"
+                  onClick={cancelVoiceFlow}
+                  className="pressable min-h-11 shrink-0 rounded-full bg-surface px-3.5 text-sm font-bold text-ink"
+                >
+                  {t("ayla.mic.cancel")}
+                </button>
+                <div className="flex min-w-0 flex-1 items-center justify-center gap-2.5 px-1">
+                  <AudioLevelMeter level={voiceLevel} label={t("ayla.mic.level")} />
+                  <span
+                    className="shrink-0 font-mono text-sm font-bold tabular-nums text-ink"
+                    aria-live="off"
+                  >
+                    {formatTimerSeconds(voiceElapsedSec)} / 1:00
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={stopRecording}
+                  aria-label={t("ayla.mic.stop")}
+                  className="pressable inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-forest text-white"
+                >
+                  <Square className="size-4 fill-current" aria-hidden />
+                </button>
+              </div>
+            ) : voiceThinking ? (
+              <div
+                data-testid="voice-transcribing-bar"
+                role="status"
+                className="flex items-center gap-2 rounded-full bg-card p-1.5 pl-4 shadow-float"
+              >
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-forest">
+                  {t("ayla.mic.transcribing")}
+                </span>
+                <button
+                  type="button"
+                  onClick={cancelVoiceFlow}
+                  className="pressable min-h-11 shrink-0 rounded-full bg-surface px-4 text-sm font-bold text-ink"
+                >
+                  {t("ayla.mic.cancel")}
+                </button>
+              </div>
+            ) : (
+              <Composer
+                inputRef={composerInputRef}
+                placeholder={t("composer.placeholder")}
+                micLabel={t("composer.mic")}
+                sendLabel={t("composer.send")}
+                value={draft}
+                onValueChange={setDraft}
+                onSend={(v) => void send(v)}
+                onMic={handleMic}
+                actionsDisabled={busy}
+              />
+            )}
+          </>
         )}
         <p className="mt-1.5 text-center text-[11px] text-muted-foreground">
           {t("ayla.disclaimer")}
@@ -1069,6 +1382,11 @@ export function RealAiScreen({ account }: { account: AccountData }) {
           setClearedBanner(false);
         }}
         messages={savedMessages}
+        sessions={sessions}
+        onSelectSession={(session) => {
+          handleOpenSession(session);
+          setSheetOpen(false);
+        }}
         onNewChat={() => {
           startNewChat();
           setSheetOpen(false);
@@ -1246,7 +1564,7 @@ function ProposalCard({
   const title = proposal.kind === "grocery_item" ? proposal.data.name : proposal.data.title;
 
   return (
-    <div className="rounded-3xl bg-white p-4 shadow-soft" data-testid="ayla-proposal-card">
+    <div className="rounded-3xl bg-card p-4 shadow-soft" data-testid="ayla-proposal-card">
       <div className="flex items-start gap-3">
         <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-mint text-forest">
           <Icon className="size-5" strokeWidth={1.8} aria-hidden />
@@ -1313,6 +1631,8 @@ function AylaHistorySheet({
   open,
   onClose,
   messages,
+  sessions,
+  onSelectSession,
   onNewChat,
   confirmClear,
   setConfirmClear,
@@ -1323,6 +1643,8 @@ function AylaHistorySheet({
   open: boolean;
   onClose: () => void;
   messages: AylaMessageRow[];
+  sessions: AylaSession[];
+  onSelectSession: (session: AylaSession) => void;
   onNewChat: () => void;
   confirmClear: boolean;
   setConfirmClear: (v: boolean) => void;
@@ -1330,17 +1652,19 @@ function AylaHistorySheet({
   clearedBanner: boolean;
   onConfirmClear: () => void;
 }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const [query, setQuery] = useState("");
 
-  const userTurns = useMemo(() => {
+  const filteredSessions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return messages
-      .filter((m) => m.role === "user")
-      .filter((m) => !q || m.text.toLowerCase().includes(q))
-      .slice()
-      .reverse();
-  }, [messages, query]);
+    if (!q) return sessions;
+    const msgById = new Map(messages.map((m) => [m.id, m]));
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.messageIds.some((id) => msgById.get(id)?.text.toLowerCase().includes(q)),
+    );
+  }, [messages, query, sessions]);
 
   return (
     <BottomSheet open={open} onClose={onClose} label={t("ai.history")} initial="full">
@@ -1384,7 +1708,7 @@ function AylaHistorySheet({
             <button
               type="button"
               onClick={() => setConfirmClear(true)}
-              className="pressable flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-white px-4 text-sm font-bold text-ink shadow-soft"
+              className="pressable flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-card px-4 text-sm font-bold text-ink shadow-soft"
             >
               <Trash2 className="size-4" strokeWidth={1.8} aria-hidden />
               <span>{t("ayla.clearHistory")}</span>
@@ -1399,7 +1723,7 @@ function AylaHistorySheet({
                   type="button"
                   disabled={clearing}
                   onClick={() => setConfirmClear(false)}
-                  className="pressable min-h-11 rounded-full bg-white text-sm font-bold text-ink"
+                  className="pressable min-h-11 rounded-full bg-card text-sm font-bold text-ink"
                 >
                   {t("acct.cancel")}
                 </button>
@@ -1418,18 +1742,32 @@ function AylaHistorySheet({
       )}
 
       <div className="mt-4">
-        {userTurns.length === 0 ? (
+        {filteredSessions.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">
             {query.trim() ? t("ai.noResults") : t("ayla.history.empty")}
           </p>
         ) : (
-          userTurns.map((m) => (
-            <div key={m.id} className="border-b border-hairline py-3 last:border-0">
-              <div className="truncate text-[15px] font-bold text-ink">{m.text}</div>
-              <div className="text-xs text-muted-foreground">
-                {new Date(m.created_at).toLocaleString()}
+          filteredSessions.map((session) => (
+            <button
+              key={session.id}
+              type="button"
+              onClick={() => onSelectSession(session)}
+              className="pressable flex w-full items-center justify-between gap-3 border-b border-hairline py-3 text-left last:border-0"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[15px] font-bold text-ink">{session.title}</div>
+                <div className="text-xs text-muted-foreground">
+                  {formatAylaSessionDate(session.updatedAt, lang)} ·{" "}
+                  {t("ayla.session.msgCount").replace("{n}", String(session.messageCount))}
+                  {!session.isLatest ? ` · ${t("ayla.session.pastBadge")}` : ""}
+                </div>
               </div>
-            </div>
+              <ChevronRight
+                className="size-4 shrink-0 text-muted-foreground"
+                strokeWidth={1.8}
+                aria-hidden
+              />
+            </button>
           ))
         )}
       </div>

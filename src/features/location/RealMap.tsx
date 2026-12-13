@@ -16,6 +16,18 @@ import { FullScreenMapView } from "./FullScreenMapView";
 import type { MapMemberView } from "./mapHelpers";
 import { PingMuteSection } from "./PingUI";
 import { useFamilyPings, type FamilyPingsController } from "./useFamilyPings";
+import { doc, getDoc } from "firebase/firestore";
+import { db } from "@/integrations/firebase/firebase";
+import type { MemberRow } from "@/integrations/firebase/types";
+import {
+  fetchMemberAvatarOnce,
+  getCachedMemberAvatar,
+  subscribeMemberAvatarCache,
+} from "@/features/profile/avatarCache";
+import { normalizeMapColor, normalizeStickerKey } from "@/features/profile/firebaseRepository";
+import { MAP_COLOR_PALETTES } from "@/features/profile/MemberAvatar";
+import { isValidAvatarJpegDataUrl } from "@/features/profile/photoPipeline";
+import { stickerDataUri } from "@/features/stickers/ailemStickers";
 import type { SafetyAlert, SosEvent } from "@/features/safety/types";
 
 type SharingInput = {
@@ -49,6 +61,7 @@ export function RealMap({
   unreadAlertsCount = 0,
   alerts = [],
   focusTarget = null,
+  accountMembers,
 }: {
   active: boolean;
   familyId: string;
@@ -64,6 +77,7 @@ export function RealMap({
   unreadAlertsCount?: number | undefined;
   alerts?: readonly SafetyAlert[] | undefined;
   focusTarget?: { lat: number; lng: number; memberId?: string; nonce: number } | null | undefined;
+  accountMembers?: readonly MemberRow[] | undefined;
 }) {
   const { t } = useT();
   const qc = useQueryClient();
@@ -167,20 +181,140 @@ export function RealMap({
     prevMyFixRef.current = { lat: myMember.lat, lng: myMember.lng, at };
   }, [myMember]);
 
+  const [photoUrlsByMember, setPhotoUrlsByMember] = useState<Record<string, string>>({});
+
+  const accountMembersById = useMemo(() => {
+    const map = new Map<string, MemberRow>();
+    if (!accountMembers) return map;
+    for (const m of accountMembers) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [accountMembers]);
+
+  useEffect(() => {
+    if (!familyId || !accountMembers?.length) return;
+    let cancelled = false;
+
+    const syncFromCache = () => {
+      const next: Record<string, string> = {};
+      for (const m of accountMembers) {
+        if (m.avatar?.kind === "photo" && m.avatar.photo_version && m.avatar.photo_version >= 1) {
+          const cached = getCachedMemberAvatar(familyId, m.id, m.avatar.photo_version);
+          if (cached) next[m.id] = cached;
+        }
+      }
+      if (!cancelled) {
+        setPhotoUrlsByMember((prev) => {
+          const prevKeys = Object.keys(prev);
+          const nextKeys = Object.keys(next);
+          if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) {
+            return prev;
+          }
+          return next;
+        });
+      }
+    };
+
+    syncFromCache();
+    const unsub = subscribeMemberAvatarCache(syncFromCache);
+
+    for (const m of accountMembers) {
+      if (m.avatar?.kind !== "photo") continue;
+      const version = m.avatar.photo_version;
+      if (!version || !Number.isInteger(version) || version < 1) continue;
+      if (getCachedMemberAvatar(familyId, m.id, version)) continue;
+
+      void fetchMemberAvatarOnce(familyId, m.id, version, async () => {
+        try {
+          const snap = await getDoc(doc(db, "families", familyId, "memberAvatars", m.id));
+          if (!snap.exists()) return null;
+          const raw = snap.data()?.["dataUrl"];
+          return typeof raw === "string" && isValidAvatarJpegDataUrl(raw) ? raw : null;
+        } catch {
+          return null;
+        }
+      }).then((resolved) => {
+        if (!cancelled && resolved) {
+          setPhotoUrlsByMember((prev) =>
+            prev[m.id] === resolved ? prev : { ...prev, [m.id]: resolved },
+          );
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [accountMembers, familyId]);
+
   const membersWithClientExtras: MapMemberView[] = useMemo(() => {
     if (!data) return [];
-    return data.members.map((m) =>
-      m.id === data.meId
+    return data.members.map((m) => {
+      const acctMember = accountMembersById.get(m.id);
+      const mapColor = acctMember?.map_color
+        ? normalizeMapColor(acctMember.map_color, "forest")
+        : null;
+      const palette = mapColor ? MAP_COLOR_PALETTES[mapColor] : null;
+      const avatarField = acctMember?.avatar;
+
+      let avatarUrl: string | null | undefined;
+      let avatarKind: "photo" | "sticker" | "initials" | undefined;
+      let discBg: string | null = palette?.discBg ?? null;
+      let discText: string | null = palette?.text ?? null;
+
+      if (avatarField?.kind === "photo") {
+        const photoUrl = photoUrlsByMember[m.id] ?? null;
+        if (photoUrl) {
+          avatarUrl = photoUrl;
+          avatarKind = "photo";
+        } else {
+          avatarKind = "initials";
+        }
+      } else if (avatarField?.kind === "sticker") {
+        const stickerKey = normalizeStickerKey(avatarField.sticker);
+        const uri = stickerDataUri(stickerKey);
+        const stickerColor = normalizeMapColor(avatarField.color ?? mapColor, "forest");
+        const stickerPalette = MAP_COLOR_PALETTES[stickerColor];
+        discBg = stickerPalette.discBg;
+        discText = stickerPalette.text;
+        if (uri) {
+          avatarUrl = uri;
+          avatarKind = "sticker";
+        } else {
+          avatarKind = "initials";
+        }
+      } else if (avatarField?.kind === "initials") {
+        const initColor = normalizeMapColor(avatarField.color ?? mapColor, "forest");
+        const initPalette = MAP_COLOR_PALETTES[initColor];
+        discBg = initPalette.discBg;
+        discText = initPalette.text;
+        avatarKind = "initials";
+      }
+
+      const ringColor = palette?.ring ?? null;
+
+      const base: MapMemberView = {
+        ...m,
+        ...(avatarUrl ? { avatarUrl } : {}),
+        ...(avatarKind ? { avatarKind } : {}),
+        ...(ringColor ? { mapColorRing: ringColor } : {}),
+        ...(discBg ? { mapColorDiscBg: discBg } : {}),
+        ...(discText ? { mapColorText: discText } : {}),
+      };
+
+      return m.id === data.meId
         ? {
-            ...m,
+            ...base,
             ...(myBattery
               ? { batteryLevel: myBattery.level, batteryCharging: myBattery.charging }
               : {}),
             ...(mySpeedMps !== null ? { speedMps: mySpeedMps } : {}),
           }
-        : m,
-    );
-  }, [data, myBattery, mySpeedMps]);
+        : base;
+    });
+  }, [accountMembersById, data, myBattery, mySpeedMps, photoUrlsByMember]);
 
   const resolveAddress = useCallback(async (lat: number, lng: number): Promise<string | null> => {
     const res = await reverseGeocode({ data: { lat, lng } });

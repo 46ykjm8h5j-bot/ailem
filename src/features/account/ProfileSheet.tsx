@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { signOut as firebaseSignOut } from "firebase/auth";
@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   Bell,
   Cake,
-  Camera,
   ChevronRight,
   Download,
   Globe,
@@ -19,67 +18,50 @@ import {
   Phone,
   Shield,
   ShieldCheck,
-  Smile,
   Trash2,
-  Type,
   User,
   Users,
   X,
 } from "lucide-react";
 import { auth } from "@/integrations/firebase/firebase";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
-import { Avatar, Button, IconButton } from "@/components/ailem/primitives";
+import { Button, IconButton } from "@/components/ailem/primitives";
 import { AppearanceSheet } from "@/features/profile/AppearanceSheet";
+import { AvatarEditor } from "@/features/profile/AvatarEditor";
+import { ContactSheet } from "@/features/profile/ContactSheet";
+import { EditProfile } from "@/features/profile/EditProfile";
+import { EmergencyContacts } from "@/features/profile/EmergencyContacts";
+import {
+  createFirebaseProfileRepository,
+  resolveMemberAvatarProps,
+} from "@/features/profile/firebaseRepository";
 import { LanguageSheet } from "@/features/profile/LanguageSheet";
 import { MemberAvatar } from "@/features/profile/MemberAvatar";
-import { StickerAvatarPicker } from "@/features/profile/StickerAvatarPicker";
-import type { AvatarData, MapColor } from "@/features/profile/types";
+import { MemberCard } from "@/features/profile/MemberCard";
+import type {
+  AvatarInput,
+  EmergencyContact,
+  FamilyMemberProfile,
+  MapColor,
+  UserProfile,
+} from "@/features/profile/types";
 import { FamilySafetySettings } from "@/features/safety/FamilySafetySettings";
 import type { SavedPlaceGeo } from "@/features/safety/types";
 import { Sticker } from "@/features/stickers/Sticker";
 import { languageNames, useT, type Lang } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { saveProfile, type AccountData } from "./functions";
-import { ProfileForm, PreferencesForm } from "./ProfileForms";
+import { PreferencesForm } from "./ProfileForms";
 import { InviteForm, InvitationList, GuardianControls, useFamilyAction } from "./FamilyControls";
-import { initials } from "./rules";
 import { AccountField, Feedback, PendingButton } from "./UI";
 
 export type ProfileSheetView = "profile" | "family" | "safety" | "preferences";
 
-type ActiveSubSheet = "edit" | "family" | "safety" | "preferences" | null;
+type ActiveSubSheet = "family" | "safety" | "preferences" | null;
 
 const AILEM_VERSION = "1.0.0";
 const THEME_KEY = "ailem_theme";
-
-function loadLocalAvatar(profileId: string | undefined): AvatarData {
-  if (!profileId || typeof window === "undefined") {
-    return { kind: "initials", color: "forest" };
-  }
-  try {
-    const raw = window.localStorage.getItem(`ailem_local_avatar_${profileId}`);
-    if (!raw) return { kind: "initials", color: "forest" };
-    const parsed = JSON.parse(raw) as Partial<AvatarData>;
-    if (parsed.kind === "sticker" && typeof parsed.sticker === "string" && parsed.color) {
-      return { kind: "sticker", sticker: parsed.sticker, color: parsed.color };
-    }
-    if (parsed.kind === "initials" && parsed.color) {
-      return { kind: "initials", color: parsed.color };
-    }
-  } catch {
-    // ignore corrupted local preference
-  }
-  return { kind: "initials", color: "forest" };
-}
-
-function saveLocalAvatar(profileId: string | undefined, avatar: AvatarData) {
-  if (!profileId || typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`ailem_local_avatar_${profileId}`, JSON.stringify(avatar));
-  } catch {
-    // ignore storage errors
-  }
-}
+const FALLBACK_COLORS: readonly MapColor[] = ["mint", "sky", "coral", "amber", "forest", "rose"];
 
 function loadLocalTheme(): "system" | "light" | "dark" {
   if (typeof window === "undefined") return "system";
@@ -92,18 +74,63 @@ function loadLocalTheme(): "system" | "light" | "dark" {
   return "system";
 }
 
+function buildBaselineProfile(
+  account: AccountData,
+  appearance: "system" | "light" | "dark",
+): UserProfile {
+  const familyId = account.family?.id ?? "";
+  const membership = account.membership;
+  const memberId = membership?.id ?? account.profile?.id ?? "";
+  const resolved = membership
+    ? resolveMemberAvatarProps(membership, "forest", familyId)
+    : {
+        name: account.profile?.display_name ?? "",
+        avatar: { kind: "initials" as const, color: "forest" as const },
+        mapColor: "forest" as const,
+        familyId,
+        memberId,
+      };
+
+  return {
+    id: memberId,
+    displayName: account.profile?.display_name || membership?.display_name || "",
+    nickname: typeof membership?.nickname === "string" ? membership.nickname : undefined,
+    aboutMe: typeof membership?.about === "string" ? membership.about : undefined,
+    phone: undefined,
+    email: auth.currentUser?.email ?? undefined,
+    birthday: account.profile?.birthday ?? undefined,
+    role: membership?.role ?? "adult",
+    familyId,
+    familyName: account.family?.name ?? "",
+    mapColor: resolved.mapColor,
+    avatar: resolved.avatar,
+    emergencyContacts: [],
+    preferences: {
+      language: account.profile?.language ?? "az",
+      appearance,
+      units: "kmh",
+      timeFormat: "24h",
+      locationAudience: "family",
+    },
+  };
+}
+
 export function ProfileSheet({
   open,
   onClose,
   account,
   initialView = "profile",
   places = [],
+  onOpenMessage,
+  onShowOnMap,
 }: {
   open: boolean;
   onClose: () => void;
   account: AccountData;
   initialView?: ProfileSheetView;
   places?: readonly SavedPlaceGeo[];
+  onOpenMessage?: (memberId: string) => void;
+  onShowOnMap?: (memberId: string) => void;
 }) {
   const { t, lang, setLang } = useT();
   const navigate = useNavigate();
@@ -116,46 +143,150 @@ export function ProfileSheet({
     null,
   );
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [emergencyOpen, setEmergencyOpen] = useState(false);
+  const [avatarEditorOpen, setAvatarEditorOpen] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [avatarSheetOpen, setAvatarSheetOpen] = useState(false);
-  const [avatarMode, setAvatarMode] = useState<"menu" | "sticker">("menu");
-  const [localAvatar, setLocalAvatar] = useState<AvatarData>(() =>
-    loadLocalAvatar(account.profile?.id),
-  );
+  const [selectedMember, setSelectedMember] = useState<FamilyMemberProfile | null>(null);
   const [appearance, setAppearance] = useState<"system" | "light" | "dark">(() => loadLocalTheme());
   const [familyName, setFamilyName] = useState(account.family?.name ?? "");
 
   const op = useFamilyAction();
+  const userId = account.profile?.id ?? "";
+  const familyId = account.family?.id ?? "";
+  const myMemberId = account.membership?.id ?? "";
   const owner = account.membership?.role === "owner";
   const role = account.membership?.role ?? "adult";
+  const isAdult = role === "owner" || role === "adult";
   const isChild = role === "child";
-  const displayName = account.profile?.display_name ?? "";
   const activeMembersCount = account.members.filter((m) => m.status === "active").length;
+
+  const repo = useMemo(() => {
+    if (!userId || !familyId || !myMemberId) return null;
+    return createFirebaseProfileRepository({
+      userId,
+      familyId,
+      memberId: myMemberId,
+      familyName: account.family?.name ?? "",
+      userEmail: auth.currentUser?.email ?? undefined,
+    });
+  }, [userId, familyId, myMemberId, account.family?.name]);
+
+  useEffect(() => {
+    return () => {
+      repo?.dispose();
+    };
+  }, [repo]);
+
+  const baselineProfile = useMemo(
+    () => buildBaselineProfile(account, appearance),
+    [account, appearance],
+  );
+  const [liveProfile, setLiveProfile] = useState<UserProfile>(baselineProfile);
+  const [memberProfilesById, setMemberProfilesById] = useState<Record<string, FamilyMemberProfile>>(
+    {},
+  );
+
+  // Keep baseline synchronized when AccountData updates from Firestore queries
+  useEffect(() => {
+    setLiveProfile((prev) => ({
+      ...baselineProfile,
+      phone: prev.id === baselineProfile.id ? (prev.phone ?? baselineProfile.phone) : undefined,
+      emergencyContacts:
+        prev.id === baselineProfile.id ? prev.emergencyContacts : baselineProfile.emergencyContacts,
+    }));
+  }, [baselineProfile]);
+
+  const refreshProfileData = useCallback(async () => {
+    if (!repo) return;
+    try {
+      const [loadedProfile, loadedMembers] = await Promise.all([
+        repo.getMyProfile(),
+        repo.listFamilyMembers(),
+      ]);
+      setLiveProfile((prev) => ({
+        ...loadedProfile,
+        displayName: loadedProfile.displayName || prev.displayName,
+        familyName: loadedProfile.familyName || prev.familyName,
+        preferences: {
+          ...loadedProfile.preferences,
+          appearance,
+        },
+      }));
+      const map: Record<string, FamilyMemberProfile> = {};
+      for (const member of loadedMembers) {
+        map[member.id] = member;
+      }
+      setMemberProfilesById(map);
+    } catch {
+      // Keep baseline AccountData fallback if Firestore is temporarily unreachable
+    }
+  }, [repo, appearance]);
 
   useEffect(() => {
     if (open) {
       setActiveSub(initialView === "profile" ? null : initialView);
       setFamilyName(account.family?.name ?? "");
-      setLocalAvatar(loadLocalAvatar(account.profile?.id));
+      void refreshProfileData();
     }
-  }, [open, initialView, account.family?.name, account.profile?.id]);
+  }, [open, initialView, account.family?.name, refreshProfileData]);
 
-  const handleSelectLocalSticker = (sticker: string, color: MapColor) => {
-    const next: AvatarData = { kind: "sticker", sticker, color };
-    setLocalAvatar(next);
-    saveLocalAvatar(account.profile?.id, next);
-    setAvatarMode("menu");
-    setAvatarSheetOpen(false);
+  const syncAccountCaches = useCallback(async () => {
+    await qc.invalidateQueries({ queryKey: ["account"] });
+  }, [qc]);
+
+  const handleSaveProfile = async (patch: Partial<UserProfile>) => {
+    if (!repo) return;
+    const updated = await repo.updateMyProfile(patch);
+    setLiveProfile((prev) => ({
+      ...updated,
+      displayName: updated.displayName || patch.displayName || prev.displayName,
+      familyName: updated.familyName || prev.familyName,
+    }));
+    await syncAccountCaches();
   };
 
-  const handleUseLocalInitials = () => {
-    const next: AvatarData = { kind: "initials", color: "forest" };
-    setLocalAvatar(next);
-    saveLocalAvatar(account.profile?.id, next);
-    setAvatarMode("menu");
-    setAvatarSheetOpen(false);
+  const handleSaveAvatar = async (input: AvatarInput) => {
+    if (!repo) return;
+    const updated = await repo.setAvatar(input);
+    setLiveProfile((prev) => ({
+      ...updated,
+      displayName: updated.displayName || prev.displayName,
+      familyName: updated.familyName || prev.familyName,
+    }));
+    await syncAccountCaches();
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!repo) return;
+    const updated = await repo.removeAvatar();
+    setLiveProfile((prev) => ({
+      ...updated,
+      displayName: updated.displayName || prev.displayName,
+      familyName: updated.familyName || prev.familyName,
+    }));
+    await syncAccountCaches();
+  };
+
+  const handleAddEmergencyContact = async (contact: Omit<EmergencyContact, "id">) => {
+    if (!repo || !isAdult) return;
+    await repo.addEmergencyContact(contact);
+    await refreshProfileData();
+  };
+
+  const handleUpdateEmergencyContact = async (id: string, contact: Partial<EmergencyContact>) => {
+    if (!repo || !isAdult) return;
+    await repo.updateEmergencyContact(id, contact);
+    await refreshProfileData();
+  };
+
+  const handleDeleteEmergencyContact = async (id: string) => {
+    if (!repo || !isAdult) return;
+    await repo.deleteEmergencyContact(id);
+    await refreshProfileData();
   };
 
   const handleLanguageChange = (nextLang: Lang) => {
@@ -164,13 +295,13 @@ export function ProfileSheet({
       void op.run(
         () =>
           saveProfile({
-            display_name: account.profile!.display_name,
+            display_name: liveProfile.displayName || account.profile!.display_name,
             language: nextLang,
-            birthday: account.profile!.birthday ?? null,
+            birthday: liveProfile.birthday ?? account.profile!.birthday ?? null,
             timezone: account.profile!.timezone ?? "Asia/Baku",
           }),
         async () => {
-          await qc.invalidateQueries({ queryKey: ["account"] });
+          await syncAccountCaches();
         },
       );
     }
@@ -185,6 +316,35 @@ export function ProfileSheet({
         // ignore storage errors
       }
     }
+    if (repo) {
+      void repo
+        .updateMyProfile({
+          preferences: {
+            ...liveProfile.preferences,
+            appearance: mode,
+          },
+        })
+        .catch(() => {});
+    }
+  };
+
+  const openMemberCardForRow = (m: AccountData["members"][number], idx: number) => {
+    const hydrated = memberProfilesById[m.id];
+    if (hydrated) {
+      setSelectedMember(hydrated);
+      return;
+    }
+    const fallbackColor = FALLBACK_COLORS[idx % FALLBACK_COLORS.length]!;
+    const resolved = resolveMemberAvatarProps(m, fallbackColor, familyId);
+    setSelectedMember({
+      id: m.id,
+      displayName: m.display_name,
+      nickname: typeof m.nickname === "string" ? m.nickname : undefined,
+      aboutMe: typeof m.about === "string" ? m.about : undefined,
+      role: m.role,
+      mapColor: resolved.mapColor,
+      avatar: resolved.avatar,
+    });
   };
 
   const signOut = () =>
@@ -206,6 +366,8 @@ export function ProfileSheet({
       },
     );
 
+  const displayName = liveProfile.displayName || account.profile?.display_name || "";
+
   return (
     <BottomSheet open={open} onClose={onClose} label={t("profile.title")} initial="full">
       <div data-testid="real-profile-sheet" className="flex flex-col gap-5 pb-10">
@@ -219,13 +381,11 @@ export function ProfileSheet({
                 onClick={() => setActiveSub(null)}
               />
               <h2 className="truncate text-xl font-extrabold tracking-tight text-ink">
-                {activeSub === "edit"
-                  ? t("profile.edit")
-                  : activeSub === "family"
-                    ? t("profile.row.myFamily")
-                    : activeSub === "safety"
-                      ? t("m6.safetyTab")
-                      : t("acct.preferences")}
+                {activeSub === "family"
+                  ? t("profile.row.myFamily")
+                  : activeSub === "safety"
+                    ? t("m6.safetyTab")
+                    : t("acct.preferences")}
               </h2>
             </div>
           ) : (
@@ -236,10 +396,10 @@ export function ProfileSheet({
           <IconButton icon={X} label={t("sheet.close")} onClick={onClose} />
         </div>
 
-        {/* Overview (ProfileHome design powered by real AccountData) */}
+        {/* Overview (ProfileHome design powered by real Firestore ProfileRepository) */}
         {activeSub === null && (
           <div className="flex flex-col gap-5">
-            {/* Hero Header Card: 112px avatar, real name, role chip, family name */}
+            {/* Hero Header Card: 112px avatar, real name, nickname, role chip, family name, aboutMe */}
             <div className="relative overflow-hidden rounded-[32px] bg-gradient-to-b from-[#eaf6ee] to-[#f4fbf6] p-6 shadow-soft">
               <div
                 className="pointer-events-none absolute -bottom-4 -right-4 opacity-15"
@@ -251,20 +411,25 @@ export function ProfileSheet({
               <div className="relative z-10 flex flex-col items-center text-center">
                 <MemberAvatar
                   name={displayName}
-                  avatar={localAvatar}
-                  mapColor="forest"
+                  avatar={liveProfile.avatar}
+                  mapColor={liveProfile.mapColor}
+                  familyId={familyId}
+                  memberId={myMemberId}
                   size={112}
                   withEditBadge
                   editLabel={t("real.profile.editAvatarAria").replace("{name}", displayName)}
-                  onEditClick={() => {
-                    setAvatarMode("menu");
-                    setAvatarSheetOpen(true);
-                  }}
+                  onEditClick={() => setAvatarEditorOpen(true)}
                 />
 
                 <h3 className="mt-3 text-xl font-extrabold tracking-tight text-ink">
                   {displayName}
                 </h3>
+
+                {liveProfile.nickname && liveProfile.nickname !== displayName && (
+                  <p className="mt-0.5 text-xs font-medium text-muted-foreground">
+                    "{liveProfile.nickname}"
+                  </p>
+                )}
 
                 <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
                   <span className="rounded-full bg-forest px-3 py-1 text-xs font-bold text-white shadow-soft">
@@ -277,14 +442,16 @@ export function ProfileSheet({
                   )}
                 </div>
 
-                <p className="mt-2.5 text-[11px] font-medium text-muted-foreground">
-                  {t("real.profile.localAvatarNote")}
-                </p>
+                {liveProfile.aboutMe && (
+                  <p className="mt-3 max-w-xs text-xs italic text-muted-foreground">
+                    "{liveProfile.aboutMe}"
+                  </p>
+                )}
 
                 <Button
                   type="button"
                   data-testid="real-profile-edit-btn"
-                  onClick={() => setActiveSub("edit")}
+                  onClick={() => setEditProfileOpen(true)}
                   className="mt-4 min-h-[48px] w-full rounded-2xl bg-forest font-bold text-white shadow-soft hover:bg-forest/90"
                 >
                   {t("profile.edit")}
@@ -301,7 +468,7 @@ export function ProfileSheet({
                 <button
                   type="button"
                   data-testid="real-profile-row-edit"
-                  onClick={() => setActiveSub("edit")}
+                  onClick={() => setEditProfileOpen(true)}
                   className="pressable flex min-h-[56px] w-full items-center justify-between px-4 py-2 text-left hover:bg-surface-strong active:scale-[0.98]"
                 >
                   <div className="flex items-center gap-3.5">
@@ -335,7 +502,7 @@ export function ProfileSheet({
                           {t("profile.row.birthday")}
                         </span>
                         <p className="text-xs text-muted-foreground">
-                          {account.profile?.birthday || "—"}
+                          {liveProfile.birthday || "—"}
                         </p>
                       </div>
                     </div>
@@ -347,7 +514,7 @@ export function ProfileSheet({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setActiveSub("edit")}
+                    onClick={() => setEditProfileOpen(true)}
                     className="pressable flex min-h-[56px] w-full items-center justify-between px-4 py-2 text-left hover:bg-surface-strong active:scale-[0.98]"
                   >
                     <div className="flex items-center gap-3.5">
@@ -359,7 +526,7 @@ export function ProfileSheet({
                           {t("profile.row.birthday")}
                         </span>
                         <p className="text-xs text-muted-foreground">
-                          {account.profile?.birthday || "—"}
+                          {liveProfile.birthday || "—"}
                         </p>
                       </div>
                     </div>
@@ -367,24 +534,30 @@ export function ProfileSheet({
                   </button>
                 )}
 
-                {/* Contact details (disabled - no phone backend yet) */}
-                <div
-                  aria-disabled="true"
-                  data-testid="real-profile-disabled-contact"
-                  className="flex min-h-[56px] w-full cursor-not-allowed select-none items-center justify-between px-4 py-2 text-muted-foreground opacity-65"
+                {/* Contact details (real memberContacts phone + auth email) */}
+                <button
+                  type="button"
+                  data-testid="real-profile-row-contact"
+                  onClick={() => setContactOpen(true)}
+                  className="pressable flex min-h-[56px] w-full items-center justify-between px-4 py-2 text-left hover:bg-surface-strong active:scale-[0.98]"
                 >
                   <div className="flex items-center gap-3.5">
-                    <div className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-muted/20 text-muted-foreground">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-forest/10 text-forest">
                       <Phone className="size-5" aria-hidden />
                     </div>
-                    <span className="text-[15px] font-medium">
-                      {t("profile.row.contactDetails")}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-[15px] font-semibold text-ink">
+                        {t("profile.row.contactDetails")}
+                      </span>
+                      {liveProfile.phone && (
+                        <p className="truncate font-mono text-xs text-muted-foreground">
+                          {liveProfile.phone}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <span className="rounded-full bg-surface-strong px-2.5 py-0.5 text-[10px] font-bold text-muted-foreground">
-                    {t("profile.tag.comingSoon")}
-                  </span>
-                </div>
+                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                </button>
               </div>
             </div>
 
@@ -442,24 +615,30 @@ export function ProfileSheet({
                   <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                 </button>
 
-                {/* Emergency contacts (disabled - no backend yet) */}
-                <div
-                  aria-disabled="true"
-                  data-testid="real-profile-disabled-emergency"
-                  className="flex min-h-[56px] w-full cursor-not-allowed select-none items-center justify-between px-4 py-2 text-muted-foreground opacity-65"
+                {/* Emergency contacts (backed by Firestore emergencyContacts via safety/api) */}
+                <button
+                  type="button"
+                  data-testid="real-profile-row-emergency"
+                  onClick={() => setEmergencyOpen(true)}
+                  className="pressable flex min-h-[56px] w-full items-center justify-between px-4 py-2 text-left hover:bg-surface-strong active:scale-[0.98]"
                 >
                   <div className="flex items-center gap-3.5">
-                    <div className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-muted/20 text-muted-foreground">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-forest/10 text-forest">
                       <AlertTriangle className="size-5" aria-hidden />
                     </div>
-                    <span className="text-[15px] font-medium">
-                      {t("profile.row.emergencyContacts")}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-[15px] font-semibold text-ink">
+                        {t("profile.row.emergencyContacts")}
+                      </span>
+                      {liveProfile.emergencyContacts.length > 0 && (
+                        <p className="truncate text-xs text-muted-foreground">
+                          {liveProfile.emergencyContacts.length}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <span className="rounded-full bg-surface-strong px-2.5 py-0.5 text-[10px] font-bold text-muted-foreground">
-                    {t("profile.tag.comingSoon")}
-                  </span>
-                </div>
+                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                </button>
               </div>
             </div>
 
@@ -652,44 +831,7 @@ export function ProfileSheet({
           </div>
         )}
 
-        {/* Sub-view: Edit Profile (existing real ProfileForm + disabled coming-soon fields) */}
-        {activeSub === "edit" && (
-          <div data-testid="real-profile-edit-panel" className="flex flex-col gap-5">
-            <div className="rounded-3xl bg-white p-4 shadow-soft">
-              <ProfileForm key={account.profile?.id} account={account} />
-            </div>
-
-            {/* Explicitly disabled fields that have no backend yet */}
-            <div className="flex flex-col gap-2 rounded-3xl bg-surface p-4 opacity-75">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  {t("profile.tag.comingSoon")}
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {t("real.profile.editFieldsComingSoon")}
-              </p>
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {[
-                  t("profile.field.nickname"),
-                  t("profile.field.aboutMe"),
-                  t("profile.field.phone"),
-                  t("profile.field.mapColor"),
-                ].map((label) => (
-                  <span
-                    key={label}
-                    aria-disabled="true"
-                    className="rounded-full bg-surface-strong px-3 py-1 text-[11px] font-semibold text-muted-foreground"
-                  >
-                    {label}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Sub-view: My Family (all existing real family controls restyled) */}
+        {/* Sub-view: My Family (real MemberAvatar + MemberCard + owner family controls) */}
         {activeSub === "family" && (
           <div data-testid="real-profile-family-panel" className="flex flex-col gap-5">
             {owner && account.family && (
@@ -721,48 +863,73 @@ export function ProfileSheet({
             <div className="rounded-3xl bg-white p-4 shadow-soft">
               <h3 className="mb-2 text-base font-extrabold text-ink">{t("acct.familyMembers")}</h3>
               <div className="divide-y divide-hairline">
-                {account.members.map((m) => (
-                  <div key={m.id} className="flex min-h-[72px] items-center gap-3 py-3">
-                    <Avatar initials={initials(m.display_name)} size={44} />
-                    <div className="min-w-0 flex-1">
-                      <p className="break-words font-semibold text-ink">{m.display_name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {t(`acct.role.${m.role}`)} · {t(`acct.status.${m.status}`)}
-                      </p>
-                    </div>
-                    {owner && m.role !== "owner" && m.status !== "removed" && (
-                      <div className="flex shrink-0 items-center gap-2">
-                        <select
-                          aria-label={`${t("ob.s.role")}: ${m.display_name}`}
-                          className="min-h-10 rounded-full bg-surface px-3 text-xs font-semibold text-ink"
-                          value={m.role}
-                          disabled={op.pending}
-                          onChange={(e) => {
-                            const nextRole = e.target.value as "adult" | "teen" | "child";
-                            if (nextRole !== m.role) {
-                              void op.submit(
-                                { action: "role", id: m.id, role: nextRole },
-                                "acct.saved",
-                              );
-                            }
-                          }}
-                        >
-                          {(["adult", "teen", "child"] as const).map((r) => (
-                            <option key={r} value={r}>
-                              {t(`acct.role.${r}`)}
-                            </option>
-                          ))}
-                        </select>
-                        <IconButton
-                          icon={X}
-                          label={`${t("acct.remove")}: ${m.display_name}`}
-                          title={t("acct.remove")}
-                          onClick={() => setConfirm({ kind: "remove", id: m.id })}
+                {account.members.map((m, idx) => {
+                  const fallbackColor = FALLBACK_COLORS[idx % FALLBACK_COLORS.length]!;
+                  const avatarProps = resolveMemberAvatarProps(m, fallbackColor, familyId);
+                  return (
+                    <div key={m.id} className="flex min-h-[72px] items-center gap-3 py-3">
+                      <button
+                        type="button"
+                        data-testid={`real-family-member-${m.id}`}
+                        onClick={() => openMemberCardForRow(m, idx)}
+                        className="pressable flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-1 text-left"
+                      >
+                        <MemberAvatar
+                          name={avatarProps.name}
+                          avatar={avatarProps.avatar}
+                          mapColor={avatarProps.mapColor}
+                          familyId={avatarProps.familyId}
+                          memberId={avatarProps.memberId}
+                          size={44}
                         />
-                      </div>
-                    )}
-                  </div>
-                ))}
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words font-semibold text-ink">
+                            {m.display_name}
+                            {m.nickname && m.nickname !== m.display_name && (
+                              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                                ({m.nickname})
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {t(`acct.role.${m.role}`)} · {t(`acct.status.${m.status}`)}
+                          </p>
+                        </div>
+                      </button>
+                      {owner && m.role !== "owner" && m.status !== "removed" && (
+                        <div className="flex shrink-0 items-center gap-2">
+                          <select
+                            aria-label={`${t("ob.s.role")}: ${m.display_name}`}
+                            className="min-h-10 rounded-full bg-surface px-3 text-xs font-semibold text-ink"
+                            value={m.role}
+                            disabled={op.pending}
+                            onChange={(e) => {
+                              const nextRole = e.target.value as "adult" | "teen" | "child";
+                              if (nextRole !== m.role) {
+                                void op.submit(
+                                  { action: "role", id: m.id, role: nextRole },
+                                  "acct.saved",
+                                );
+                              }
+                            }}
+                          >
+                            {(["adult", "teen", "child"] as const).map((r) => (
+                              <option key={r} value={r}>
+                                {t(`acct.role.${r}`)}
+                              </option>
+                            ))}
+                          </select>
+                          <IconButton
+                            icon={X}
+                            label={`${t("acct.remove")}: ${m.display_name}`}
+                            title={t("acct.remove")}
+                            onClick={() => setConfirm({ kind: "remove", id: m.id })}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -820,85 +987,78 @@ export function ProfileSheet({
         )}
       </div>
 
-      {/* Local-only Avatar Picker Sheet (photo upload disabled with Coming soon) */}
-      <BottomSheet
-        open={avatarSheetOpen}
-        onClose={() => {
-          setAvatarMode("menu");
-          setAvatarSheetOpen(false);
+      {/* Real EditProfile sheet (persisted to Firestore via FirebaseProfileRepository) */}
+      <EditProfile
+        open={editProfileOpen}
+        onClose={() => setEditProfileOpen(false)}
+        profile={liveProfile}
+        isPersistent
+        onSave={handleSaveProfile}
+        onSaveAvatar={handleSaveAvatar}
+        onRemoveAvatar={handleRemoveAvatar}
+      />
+
+      {/* Direct AvatarEditor sheet (real 256x256 JPEG upload + sticker + initials + remove) */}
+      <AvatarEditor
+        open={avatarEditorOpen}
+        onClose={() => setAvatarEditorOpen(false)}
+        currentAvatar={liveProfile.avatar}
+        name={displayName}
+        role={liveProfile.role}
+        mapColor={liveProfile.mapColor}
+        onSaveAvatar={handleSaveAvatar}
+        onRemoveAvatar={handleRemoveAvatar}
+      />
+
+      {/* Real Contact details sheet (memberContacts phone + auth email) */}
+      <ContactSheet
+        open={contactOpen}
+        onClose={() => setContactOpen(false)}
+        profile={liveProfile}
+        onEdit={() => {
+          setContactOpen(false);
+          setEditProfileOpen(true);
         }}
-        label={t("profile.avatar.title")}
-        initial="half"
-      >
-        {avatarMode === "menu" ? (
-          <div className="flex flex-col gap-3 pb-2">
-            <div>
-              <h2 className="text-xl font-extrabold tracking-tight text-ink">
-                {t("profile.avatar.title")}
-              </h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t("real.profile.localAvatarNote")}
-              </p>
-            </div>
+      />
 
-            {/* Photo upload disabled - coming soon */}
-            <div
-              aria-disabled="true"
-              data-testid="real-avatar-photo-disabled"
-              className="flex min-h-[56px] w-full cursor-not-allowed select-none items-center justify-between rounded-2xl bg-surface px-4 text-muted-foreground opacity-65"
-            >
-              <div className="flex items-center gap-3.5">
-                <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/20 text-muted-foreground">
-                  <Camera className="size-5" aria-hidden />
-                </div>
-                <span className="text-[15px] font-medium">{t("real.profile.photoComingSoon")}</span>
-              </div>
-              <span className="rounded-full bg-surface-strong px-2.5 py-0.5 text-[10px] font-bold text-muted-foreground">
-                {t("profile.tag.comingSoon")}
-              </span>
-            </div>
+      {/* Real Emergency contacts sheet (delegates to safety/api; read-only for youth) */}
+      <EmergencyContacts
+        open={emergencyOpen}
+        onClose={() => setEmergencyOpen(false)}
+        contacts={liveProfile.emergencyContacts}
+        readOnly={!isAdult}
+        onAddContact={handleAddEmergencyContact}
+        onUpdateContact={handleUpdateEmergencyContact}
+        onDeleteContact={handleDeleteEmergencyContact}
+      />
 
-            {/* Pick a sticker avatar (local only) */}
-            <button
-              type="button"
-              onClick={() => setAvatarMode("sticker")}
-              className="pressable flex min-h-[56px] w-full items-center gap-3.5 rounded-2xl bg-surface px-4 text-left hover:bg-surface-strong active:scale-[0.97]"
-            >
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-forest/10 text-forest">
-                <Smile className="size-5" aria-hidden />
-              </div>
-              <span className="text-[15px] font-semibold text-ink">
-                {t("profile.avatar.pickSticker")}
-              </span>
-            </button>
-
-            {/* Use initials (local only) */}
-            <button
-              type="button"
-              onClick={handleUseLocalInitials}
-              className="pressable flex min-h-[56px] w-full items-center gap-3.5 rounded-2xl bg-surface px-4 text-left hover:bg-surface-strong active:scale-[0.97]"
-            >
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-forest/10 text-forest">
-                <Type className="size-5" aria-hidden />
-              </div>
-              <span className="text-[15px] font-semibold text-ink">
-                {t("profile.avatar.useInitials")}
-              </span>
-            </button>
-          </div>
-        ) : (
-          <StickerAvatarPicker
-            initialColor={
-              localAvatar.kind === "sticker" || localAvatar.kind === "initials"
-                ? localAvatar.color
-                : "forest"
-            }
-            initialSticker={localAvatar.kind === "sticker" ? localAvatar.sticker : "clover"}
-            onSelect={handleSelectLocalSticker}
-            onCancel={() => setAvatarMode("menu")}
-          />
-        )}
-      </BottomSheet>
+      {/* Family Member Card with real MemberAvatar & permission-gated Call button */}
+      <MemberCard
+        open={selectedMember !== null}
+        onClose={() => setSelectedMember(null)}
+        member={selectedMember}
+        myRole={role}
+        myMemberId={myMemberId}
+        familyId={familyId}
+        onOpenMessage={
+          onOpenMessage
+            ? (memberId) => {
+                setSelectedMember(null);
+                onClose();
+                onOpenMessage(memberId);
+              }
+            : undefined
+        }
+        onShowOnMap={
+          onShowOnMap
+            ? (memberId) => {
+                setSelectedMember(null);
+                onClose();
+                onShowOnMap(memberId);
+              }
+            : undefined
+        }
+      />
 
       <LanguageSheet
         open={languageOpen}

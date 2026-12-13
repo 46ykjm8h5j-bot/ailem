@@ -161,6 +161,38 @@ export function mapFamily(id: string, d: DocumentData): FamilyRow {
 }
 
 export function mapMember(id: string, d: DocumentData): MemberRow {
+  const rawMapColor = d["map_color"];
+  const mapColor =
+    rawMapColor === "mint" ||
+    rawMapColor === "sky" ||
+    rawMapColor === "coral" ||
+    rawMapColor === "amber" ||
+    rawMapColor === "forest" ||
+    rawMapColor === "rose"
+      ? rawMapColor
+      : rawMapColor === null
+        ? null
+        : undefined;
+
+  const rawAvatar = d["avatar"];
+  let avatar: MemberRow["avatar"] | undefined;
+  if (rawAvatar === null) {
+    avatar = null;
+  } else if (rawAvatar && typeof rawAvatar === "object") {
+    const a = rawAvatar as Record<string, unknown>;
+    const kind = a["kind"];
+    if (kind === "initials" || kind === "sticker" || kind === "photo") {
+      avatar = {
+        kind,
+        ...(typeof a["sticker"] === "string" ? { sticker: a["sticker"] } : {}),
+        ...(typeof a["color"] === "string"
+          ? { color: a["color"] as NonNullable<MemberRow["map_color"]> }
+          : {}),
+        ...(typeof a["photo_version"] === "number" ? { photo_version: a["photo_version"] } : {}),
+      };
+    }
+  }
+
   return {
     id,
     family_id: typeof d["family_id"] === "string" ? d["family_id"] : "",
@@ -172,6 +204,14 @@ export function mapMember(id: string, d: DocumentData): MemberRow {
     joined_at: tsToIso(d["joined_at"]),
     created_at: tsToIsoRequired(d["created_at"]),
     updated_at: tsToIsoRequired(d["updated_at"]),
+    ...(typeof d["nickname"] === "string" || d["nickname"] === null
+      ? { nickname: d["nickname"] as string | null }
+      : {}),
+    ...(typeof d["about"] === "string" || d["about"] === null
+      ? { about: d["about"] as string | null }
+      : {}),
+    ...(mapColor !== undefined ? { map_color: mapColor } : {}),
+    ...(avatar !== undefined ? { avatar } : {}),
   };
 }
 

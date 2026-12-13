@@ -294,3 +294,118 @@ export function categoryBarClass(category: LoadedEvent["category"]): string {
       return "bg-muted-foreground/50";
   }
 }
+
+/**
+ * Resolves the single-line display name shown in the greeting:
+ * prefers member nickname if non-empty, otherwise first word of displayName.
+ */
+export function resolveGreetingName(displayName: string, nickname?: string | null): string {
+  const nick = (nickname ?? "").trim();
+  if (nick) return nick;
+  const trimmed = displayName.trim();
+  if (!trimmed) return "";
+  return trimmed.split(/\s+/)[0] ?? trimmed;
+}
+
+export type TodayHeaderStatus =
+  | { kind: "count"; remainingCount: number }
+  | { kind: "all_done"; remainingCount: 0 }
+  | { kind: "empty"; remainingCount: 0 };
+
+/**
+ * Computes remaining events for Today header (allDay + now + next + later).
+ * Earlier today events NEVER count as remaining; when 0 remain and earlier > 0, shows "All done".
+ */
+export function getTodayHeaderStatus(groups: TimelineGroups): TodayHeaderStatus {
+  const remainingCount =
+    groups.allDay.length + groups.now.length + (groups.next ? 1 : 0) + groups.later.length;
+
+  if (remainingCount > 0) {
+    return { kind: "count", remainingCount };
+  }
+  if (groups.earlier.length > 0) {
+    return { kind: "all_done", remainingCount: 0 };
+  }
+  return { kind: "empty", remainingCount: 0 };
+}
+
+export type AylaHomeSuggestion = {
+  id: "plan_tomorrow" | "add_groceries" | "homework" | "organize_day" | "week_plan";
+  labelKey: keyof Dict;
+  promptKey: keyof Dict;
+};
+
+/**
+ * Picks at most 2 contextual suggestion chips for the Home Ayla strip.
+ */
+export function getContextualAylaSuggestions({
+  isYouth,
+  hour,
+  groceriesLoadedAndEmpty,
+  openTasksCount,
+}: {
+  isYouth: boolean;
+  hour: number;
+  groceriesLoadedAndEmpty: boolean;
+  openTasksCount: number;
+}): AylaHomeSuggestion[] {
+  const result: AylaHomeSuggestion[] = [];
+
+  if (hour >= 17) {
+    result.push({
+      id: "plan_tomorrow",
+      labelKey: "real.home.chip.planTomorrow",
+      promptKey: "real.home.chip.planTomorrowPrompt",
+    });
+  }
+
+  if (isYouth) {
+    result.push({
+      id: "homework",
+      labelKey: "ai.chip.homework",
+      promptKey: "ai.chip.homework",
+    });
+    if (result.length < 2) {
+      result.push({
+        id: "organize_day",
+        labelKey: "real.home.chip.organizeDay",
+        promptKey: "real.home.chip.organizeDayPrompt",
+      });
+    }
+    return result.slice(0, 2);
+  }
+
+  if (groceriesLoadedAndEmpty) {
+    result.push({
+      id: "add_groceries",
+      labelKey: "real.home.chip.addGroceries",
+      promptKey: "real.home.chip.addGroceriesPrompt",
+    });
+  }
+
+  if (result.length < 2 && openTasksCount > 0) {
+    result.push({
+      id: "organize_day",
+      labelKey: "real.home.chip.organizeDay",
+      promptKey: "real.home.chip.organizeDayPrompt",
+    });
+  }
+
+  if (result.length < 2) {
+    result.push({
+      id: "week_plan",
+      labelKey: "real.home.chip.weekPlan",
+      promptKey: "real.home.chip.weekPlanPrompt",
+    });
+  }
+
+  if (result.length < 2 && !result.some((s) => s.id === "add_groceries")) {
+    result.push({
+      id: "add_groceries",
+      labelKey: "real.home.chip.addGroceries",
+      promptKey: "real.home.chip.addGroceriesPrompt",
+    });
+  }
+
+  return result.slice(0, 2);
+}

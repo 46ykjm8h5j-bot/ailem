@@ -7,9 +7,10 @@ export interface ContactSheetProps {
   open: boolean;
   onClose: () => void;
   profile: UserProfile;
+  onEdit?: () => void;
 }
 
-export function ContactSheet({ open, onClose, profile }: ContactSheetProps) {
+export function ContactSheet({ open, onClose, profile, onEdit }: ContactSheetProps) {
   const { t } = useT();
 
   return (
@@ -50,13 +51,28 @@ export function ContactSheet({ open, onClose, profile }: ContactSheetProps) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="pressable mt-2 flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-forest text-sm font-bold text-white shadow-soft"
-        >
-          {t("m2.back")}
-        </button>
+        <div className="mt-2 flex flex-col gap-2">
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              className="pressable flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-forest text-sm font-bold text-white shadow-soft"
+            >
+              {t("profile.edit")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className={
+              onEdit
+                ? "pressable flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-surface-strong text-sm font-semibold text-ink"
+                : "pressable flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-forest text-sm font-bold text-white shadow-soft"
+            }
+          >
+            {t("m2.back")}
+          </button>
+        </div>
       </div>
     </BottomSheet>
   );

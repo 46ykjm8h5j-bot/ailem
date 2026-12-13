@@ -33,6 +33,10 @@ export type MemberPlaceEventSummary = {
 
 export type MapMemberView = MapMember & {
   avatarUrl?: string | null;
+  avatarKind?: "photo" | "sticker" | "initials";
+  mapColorRing?: string | null;
+  mapColorDiscBg?: string | null;
+  mapColorText?: string | null;
   batteryLevel?: number | null;
   batteryCharging?: boolean;
   speedMps?: number | null;

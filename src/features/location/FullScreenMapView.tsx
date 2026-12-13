@@ -299,7 +299,7 @@ function createMemberMarkerButton(
   return btn;
 }
 
-function updateMemberMarkerButton(
+export function updateMemberMarkerButton(
   btn: HTMLButtonElement,
   member: MapMemberView,
   opts: {
@@ -353,14 +353,31 @@ function updateMemberMarkerButton(
 
   const avatar = document.createElement("span");
   avatar.className = "map-marker-avatar";
+  if (state === "live" && member.mapColorRing) {
+    avatar.style.boxShadow = `0 0 0 2.5px ${member.mapColorRing}, var(--shadow-float)`;
+    avatar.dataset["mapColorRing"] = member.mapColorRing;
+  }
   if (member.avatarUrl) {
     const img = document.createElement("img");
     img.src = member.avatarUrl;
     img.alt = "";
     img.referrerPolicy = "no-referrer";
     img.className = "map-marker-photo";
+    if (member.avatarKind === "sticker") {
+      if (member.mapColorDiscBg) {
+        avatar.style.background = member.mapColorDiscBg;
+      }
+      img.style.objectFit = "contain";
+      img.style.padding = "5px";
+    }
     avatar.appendChild(img);
   } else {
+    if (state === "live" && !isMe && member.mapColorDiscBg) {
+      avatar.style.background = member.mapColorDiscBg;
+      if (member.mapColorText) {
+        avatar.style.color = member.mapColorText;
+      }
+    }
     avatar.textContent = initialsFromName(member.name);
   }
   shell.appendChild(avatar);

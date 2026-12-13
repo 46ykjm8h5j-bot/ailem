@@ -21,6 +21,7 @@ const {
   mockActOnFamily,
   mockOrganizerAction,
   mockOrganizerData,
+  mockProfileRepo,
 } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
   mockSaveProfile: vi.fn(),
@@ -30,6 +31,20 @@ const {
   mockOrganizerData: {
     events: [] as LoadedEvent[],
     tasks: [] as TaskRow[],
+  },
+  mockProfileRepo: {
+    getMyProfile: vi.fn(),
+    updateMyProfile: vi.fn(),
+    setAvatar: vi.fn(),
+    removeAvatar: vi.fn(),
+    getMember: vi.fn(),
+    listFamilyMembers: vi.fn(),
+    addEmergencyContact: vi.fn(),
+    updateEmergencyContact: vi.fn(),
+    deleteEmergencyContact: vi.fn(),
+    isPersistent: () => true,
+    subscribe: () => () => {},
+    dispose: vi.fn(),
   },
 }));
 
@@ -110,6 +125,15 @@ vi.mock("@/features/safety/FamilySafetySettings", () => ({
   FamilySafetySettings: () => <div data-testid="family-safety-settings">Safety Settings</div>,
 }));
 
+vi.mock("@/features/profile/firebaseRepository", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/profile/firebaseRepository")>();
+  return {
+    ...actual,
+    createFirebaseProfileRepository: () => mockProfileRepo,
+  };
+});
+
+import { AccountAppHeader } from "@/features/account/AccountApp";
 import { RealHome } from "@/features/organizer/Home";
 import { Calendar } from "@/features/organizer/Calendar";
 import { RealInboxSheet } from "@/features/account/RealInboxSheet";
@@ -283,6 +307,51 @@ describe("Real app redesign & hard data boundary", () => {
     mockSavePreferences.mockResolvedValue({ ok: true });
     mockActOnFamily.mockResolvedValue({ ok: true });
     mockOrganizerAction.mockResolvedValue({ ok: true });
+    const defaultProfile = {
+      id: "mem-kamran",
+      displayName: "Kamran Əliyev",
+      nickname: "Kamran",
+      aboutMe: "At work",
+      phone: "+994 50 111 22 33",
+      email: "kamran@example.com",
+      birthday: "1989-04-12",
+      role: "owner" as const,
+      familyId: "fam-aliyev-real",
+      familyName: "Əliyev Ailəsi",
+      mapColor: "forest" as const,
+      avatar: { kind: "initials" as const, color: "forest" as const },
+      emergencyContacts: [
+        { id: "ec-1", name: "Nənə", relationship: "Grandmother", phone: "+994 50 222 33 44" },
+      ],
+      preferences: {
+        language: "en" as const,
+        appearance: "system" as const,
+        units: "kmh" as const,
+        timeFormat: "24h" as const,
+        locationAudience: "family" as const,
+      },
+    };
+    mockProfileRepo.getMyProfile.mockResolvedValue(defaultProfile);
+    mockProfileRepo.updateMyProfile.mockImplementation(async (patch: Record<string, unknown>) => ({
+      ...defaultProfile,
+      ...patch,
+    }));
+    mockProfileRepo.setAvatar.mockResolvedValue(defaultProfile);
+    mockProfileRepo.removeAvatar.mockResolvedValue(defaultProfile);
+    mockProfileRepo.listFamilyMembers.mockResolvedValue([]);
+    mockProfileRepo.addEmergencyContact.mockResolvedValue({
+      id: "ec-2",
+      name: "Babam",
+      relationship: "Grandfather",
+      phone: "+994 50 333 44 55",
+    });
+    mockProfileRepo.updateEmergencyContact.mockResolvedValue({
+      id: "ec-1",
+      name: "Nənə",
+      relationship: "Grandmother",
+      phone: "+994 50 222 33 44",
+    });
+    mockProfileRepo.deleteEmergencyContact.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -290,10 +359,11 @@ describe("Real app redesign & hard data boundary", () => {
     document.querySelectorAll("[data-sheet-exit]").forEach((el) => el.remove());
   });
 
-  it("HARD DATA RULE: no file under src/features/account or src/features/organizer imports sampleData or demo repositories", () => {
+  it("HARD DATA RULE: no file under src/features/account, src/features/organizer, or src/features/ayla imports sampleData or demo repositories", () => {
     const roots = [
       path.resolve(process.cwd(), "src/features/account"),
       path.resolve(process.cwd(), "src/features/organizer"),
+      path.resolve(process.cwd(), "src/features/ayla"),
     ];
     const forbiddenImport =
       /^\s*import\b[^;\n]*from\s+["'][^"']*(sampleData|profileRepository|messageRepository)[^"']*["']/m;
@@ -311,35 +381,44 @@ describe("Real app redesign & hard data boundary", () => {
     }
   });
 
-  it("RealHome (Adult) renders real family/events/tasks, Moments coming soon, real unread bell badge, and zero sample people", async () => {
+  it("AccountAppHeader + RealHome (Adult) render header controls, single-line first name, real events/tasks, hidden Moments, and zero sample people", async () => {
     const onOpenInbox = vi.fn();
     const onOpenMessages = vi.fn();
+    const onOpenProfile = vi.fn();
+    const account = makeAccount("owner");
     renderWithProviders(
-      <RealHome
-        account={makeAccount("owner")}
-        onCalendar={vi.fn()}
-        unreadAlertsCount={3}
-        onOpenInbox={onOpenInbox}
-        onOpenMessages={onOpenMessages}
-        onGoToAi={vi.fn()}
-      />,
+      <>
+        <AccountAppHeader
+          account={account}
+          unreadAlertsCount={3}
+          onOpenInbox={onOpenInbox}
+          onOpenMessages={onOpenMessages}
+          onOpenProfile={onOpenProfile}
+        />
+        <RealHome account={account} onCalendar={vi.fn()} onGoToAi={vi.fn()} />
+      </>,
     );
 
     expect(await screen.findByTestId("real-adult-home")).toBeTruthy();
-    expect(screen.getByText(/Kamran Əliyev/)).toBeTruthy();
+    expect(screen.getByTestId("home-greeting-name").textContent).toBe("Kamran");
     expect(screen.getByText("Əliyev Ailəsi")).toBeTruthy();
     expect(await screen.findByText("Dentist Visit Baku")).toBeTruthy();
     expect(await screen.findByText("Pay utility bill")).toBeTruthy();
-    expect(screen.getByTestId("real-moments-section")).toBeTruthy();
-    expect(screen.getByText(en["real.moments.comingSoonTitle"])).toBeTruthy();
+    // Moments hidden on Home in Stage 1
+    expect(screen.queryByTestId("real-moments-section")).toBeNull();
 
-    // Bell badge shows exact real count
+    // Bell badge + messages + profile live in AccountAppHeader (only once!)
+    expect(screen.getAllByTestId("inbox-bell-button")).toHaveLength(1);
     expect(screen.getByTestId("inbox-bell-badge").textContent).toBe("3");
     fireEvent.click(screen.getByTestId("inbox-bell-button"));
     expect(onOpenInbox).toHaveBeenCalledOnce();
 
-    fireEvent.click(screen.getByTestId("home-messages-btn"));
+    expect(screen.getAllByTestId("header-messages-btn")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("header-messages-btn"));
     expect(onOpenMessages).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByTestId("header-profile-btn"));
+    expect(onOpenProfile).toHaveBeenCalledOnce();
 
     // No demo/sample names anywhere in the DOM
     const bodyText = document.body.textContent ?? "";
@@ -355,9 +434,6 @@ describe("Real app redesign & hard data boundary", () => {
         <RealHome
           account={makeAccount("child")}
           onCalendar={vi.fn()}
-          unreadAlertsCount={1}
-          onOpenInbox={vi.fn()}
-          onOpenMessages={vi.fn()}
           onOpenChildMoney={onOpenChildMoney}
           onGoToAi={vi.fn()}
         />
@@ -366,10 +442,11 @@ describe("Real app redesign & hard data boundary", () => {
     );
 
     expect(await screen.findByTestId("real-youth-home")).toBeTruthy();
-    expect(screen.getByText(/Fidan Əliyeva/)).toBeTruthy();
+    expect(screen.getByTestId("home-greeting-name").textContent).toBe("Fidan");
     expect(await screen.findByTestId("child-money-home-card")).toBeTruthy();
     expect(screen.getByTestId("real-school-screen")).toBeTruthy();
     expect(screen.getByText(en["real.school.comingSoonTitle"])).toBeTruthy();
+    expect(screen.queryByTestId("real-moments-section")).toBeNull();
 
     const bodyText = document.body.textContent ?? "";
     for (const sampleName of ["Leyla", "Rəşad", "Murad", "Nərmin"]) {
@@ -457,12 +534,44 @@ describe("Real app redesign & hard data boundary", () => {
     expect(screen.getByTestId("real-inbox-empty")).toBeTruthy();
   });
 
-  it("RealMessagesSheet lists active real family members + Family group, shows Preview chip, empty state, and disabled composer", () => {
+  it("RealMessagesSheet lists active real family members + Family group with live active composer and no Preview chip", () => {
     const account = makeAccount("owner");
-    renderWithProviders(<RealMessagesSheet open onClose={vi.fn()} account={account} />);
+    const stubRepo = {
+      ensureFamilyThread: vi.fn(),
+      ensureDirectThread: vi.fn(),
+      listThreads: vi.fn(async () => []),
+      subscribeThreads: vi.fn((cb) => {
+        cb([]);
+        return () => {};
+      }),
+      listMessages: vi.fn(async () => ({ messages: [], oldestCursor: null, hasMore: false })),
+      loadOlderMessages: vi.fn(async () => ({ messages: [], oldestCursor: null, hasMore: false })),
+      subscribeMessages: vi.fn((_tid, cb) => {
+        cb({ messages: [], oldestCursor: null, hasMore: false });
+        return () => {};
+      }),
+      sendMessage: vi.fn(),
+      toggleReaction: vi.fn(),
+      softDeleteMessage: vi.fn(),
+      markRead: vi.fn(async () => {}),
+      subscribeReads: vi.fn((_tid, cb) => {
+        cb({});
+        return () => {};
+      }),
+      listThreadPrefs: vi.fn(async () => ({})),
+      subscribeThreadPrefs: vi.fn((cb) => {
+        cb({});
+        return () => {};
+      }),
+      setThreadPref: vi.fn(),
+    };
+
+    renderWithProviders(
+      <RealMessagesSheet open onClose={vi.fn()} account={account} repository={stubRepo} />,
+    );
 
     expect(screen.getByTestId("real-messages-thread-list")).toBeTruthy();
-    expect(screen.getByTestId("messages-preview-badge")).toBeTruthy();
+    expect(screen.queryByTestId("messages-preview-badge")).toBeNull();
 
     // Real active members appear (excluding self and removed member)
     expect(screen.getByTestId("real-chat-row-family")).toBeTruthy();
@@ -472,32 +581,31 @@ describe("Real app redesign & hard data boundary", () => {
     expect(screen.queryByTestId("real-chat-row-mem-kamran")).toBeNull();
     expect(screen.queryByTestId("real-chat-row-mem-removed")).toBeNull();
 
-    // Open a conversation -> empty state + disabled composer + sync notice
+    // Open a conversation -> honest empty state + active composer (no sync notice)
     fireEvent.click(screen.getByTestId("real-chat-row-mem-gunel"));
     expect(screen.getByTestId("real-messages-conversation")).toBeTruthy();
     expect(screen.getByText(en["real.messages.emptyTitle"])).toBeTruthy();
 
     const composer = screen.getByTestId("real-messages-composer-input") as HTMLTextAreaElement;
-    expect(composer.disabled).toBe(true);
-    expect(composer.readOnly).toBe(true);
-    expect(screen.getByTestId("real-messages-sync-notice").textContent).toBe(
-      en["real.messages.syncNotice"],
-    );
+    expect(composer.disabled).toBe(false);
+    expect(composer.readOnly).toBe(false);
+    expect(screen.queryByTestId("real-messages-sync-notice")).toBeNull();
   });
 
-  it("ProfileSheet wires real saveProfile, savePreferences, family rename, and marks unbacked rows aria-disabled", async () => {
+  it("ProfileSheet wires real FirebaseProfileRepository, savePreferences, family rename, and marks unbacked rows aria-disabled", async () => {
     const account = makeAccount("owner");
     renderWithProviders(<ProfileSheet open onClose={vi.fn()} account={account} />);
 
     const profileSheet = screen.getByTestId("real-profile-sheet");
     expect(profileSheet).toBeTruthy();
     expect(within(profileSheet).getByRole("heading", { name: "Kamran Əliyev" })).toBeTruthy();
-    expect(within(profileSheet).getByText(en["real.profile.localAvatarNote"])).toBeTruthy();
 
-    // Verify all unbacked coming-soon rows are aria-disabled and non-clickable divs
+    // Verify Contact details and Emergency contacts are now real interactive buttons
+    expect(screen.getByTestId("real-profile-row-contact").tagName).toBe("BUTTON");
+    expect(screen.getByTestId("real-profile-row-emergency").tagName).toBe("BUTTON");
+
+    // Verify remaining unbacked coming-soon rows are aria-disabled and non-clickable divs
     for (const id of [
-      "real-profile-disabled-contact",
-      "real-profile-disabled-emergency",
       "real-profile-disabled-download",
       "real-profile-disabled-policy",
       "real-profile-disabled-delete",
@@ -507,34 +615,37 @@ describe("Real app redesign & hard data boundary", () => {
       expect(el.tagName).toBe("DIV");
     }
 
-    // Open local avatar picker -> photo upload disabled, then pick Use initials to close cleanly
+    // Open real AvatarEditor -> switching to initials calls repo.setAvatar
     fireEvent.click(
       screen.getByRole("button", {
         name: en["real.profile.editAvatarAria"].replace("{name}", "Kamran Əliyev"),
       }),
     );
-    expect(screen.getByTestId("real-avatar-photo-disabled").getAttribute("aria-disabled")).toBe(
-      "true",
-    );
     fireEvent.click(screen.getByRole("button", { name: en["profile.avatar.useInitials"] }));
-
-    // Edit Profile -> calls real saveProfile
-    fireEvent.click(screen.getByTestId("real-profile-row-edit"));
-    expect(screen.getByTestId("real-profile-edit-panel")).toBeTruthy();
-    const nameInput = screen.getByLabelText(en["acct.displayName"]) as HTMLInputElement;
-    fireEvent.change(nameInput, { target: { value: "Kamran Ə." } });
-    fireEvent.click(await screen.findByRole("button", { name: en["acct.save"] }));
     await waitFor(() => {
-      expect(mockSaveProfile).toHaveBeenCalledWith({
-        display_name: "Kamran Ə.",
-        language: "en",
-        birthday: "1989-04-12",
-        timezone: "Asia/Baku",
+      expect(mockProfileRepo.setAvatar).toHaveBeenCalledWith({
+        kind: "initials",
+        color: "forest",
       });
     });
 
-    // Go back to Profile overview -> Notifications/Preferences -> calls real savePreferences
-    fireEvent.click(screen.getByRole("button", { name: en["m2.back"] }));
+    // Edit Profile -> opens EditProfile sheet and saves via repo.updateMyProfile
+    fireEvent.click(screen.getByTestId("real-profile-row-edit"));
+    const nameInput = await screen.findByDisplayValue("Kamran Əliyev");
+    fireEvent.change(nameInput, { target: { value: "Kamran Ə." } });
+    fireEvent.click(screen.getByRole("button", { name: en["m2.save"] }));
+    await waitFor(() => {
+      expect(mockProfileRepo.updateMyProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          displayName: "Kamran Ə.",
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: en["profile.edit"] })).toBeNull();
+    });
+
+    // Notifications/Preferences -> calls real savePreferences
     fireEvent.click(screen.getByTestId("real-profile-row-preferences"));
     expect(screen.getByTestId("real-profile-preferences-panel")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: en["acct.save"] }));

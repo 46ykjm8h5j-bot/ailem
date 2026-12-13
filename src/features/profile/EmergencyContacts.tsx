@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Phone, Plus, Trash2, Edit2, AlertTriangle, Check, X } from "lucide-react";
+import { Phone, Plus, Trash2, Edit2, AlertTriangle, Check, X, Lock } from "lucide-react";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
 import { Sticker } from "@/features/stickers/Sticker";
 import { Button } from "@/components/ailem/primitives";
+import { sanitizeTelHref } from "@/features/safety/logic";
 import { useT } from "@/i18n";
 import type { EmergencyContact } from "./types";
 
@@ -13,6 +14,8 @@ export interface EmergencyContactsProps {
   onAddContact: (contact: Omit<EmergencyContact, "id">) => Promise<void>;
   onUpdateContact: (id: string, contact: Partial<EmergencyContact>) => Promise<void>;
   onDeleteContact: (id: string) => Promise<void>;
+  /** Non-adult members can view and call emergency contacts, but cannot edit them. */
+  readOnly?: boolean;
 }
 
 export function EmergencyContacts({
@@ -22,6 +25,7 @@ export function EmergencyContacts({
   onAddContact,
   onUpdateContact,
   onDeleteContact,
+  readOnly = false,
 }: EmergencyContactsProps) {
   const { t } = useT();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -31,6 +35,7 @@ export function EmergencyContacts({
   const [phone, setPhone] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const startAdd = () => {
     setName("");
@@ -58,40 +63,48 @@ export function EmergencyContacts({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !phone.trim() || isSubmitting) return;
+    if (readOnly || !name.trim() || !phone.trim() || isSubmitting) return;
 
     setIsSubmitting(true);
+    setErrorMsg(null);
     try {
+      const fallbackRel = t("profile.family.roleAdult");
       if (isAdding) {
         await onAddContact({
           name: name.trim(),
-          relationship: relationship.trim() || "Ailə üzvü",
+          relationship: relationship.trim() || fallbackRel,
           phone: phone.trim(),
         });
       } else if (editingId) {
         await onUpdateContact(editingId, {
           name: name.trim(),
-          relationship: relationship.trim() || "Ailə üzvü",
+          relationship: relationship.trim() || fallbackRel,
           phone: phone.trim(),
         });
       }
       cancelForm();
+    } catch {
+      setErrorMsg(t("profile.error.saveFailed"));
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    if (readOnly) return;
     setIsSubmitting(true);
+    setErrorMsg(null);
     try {
       await onDeleteContact(id);
       setConfirmDeleteId(null);
+    } catch {
+      setErrorMsg(t("profile.error.saveFailed"));
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const isFormOpen = isAdding || editingId !== null;
+  const isFormOpen = !readOnly && (isAdding || editingId !== null);
 
   return (
     <BottomSheet
@@ -116,8 +129,14 @@ export function EmergencyContacts({
           </div>
         </div>
 
+        {errorMsg && (
+          <p role="alert" className="text-center text-xs font-semibold text-destructive">
+            {errorMsg}
+          </p>
+        )}
+
         {/* Delete Confirmation Sheet */}
-        {confirmDeleteId && (
+        {!readOnly && confirmDeleteId && (
           <div className="rounded-2xl border border-destructive/20 bg-destructive/5 p-4 flex flex-col gap-3">
             <p className="text-xs font-semibold text-destructive">
               {t("profile.emergency.deleteConfirm")}
@@ -234,49 +253,72 @@ export function EmergencyContacts({
               </div>
             ) : (
               <div className="flex flex-col gap-2.5">
-                {contacts.map((contact) => (
-                  <div
-                    key={contact.id}
-                    className="flex items-center justify-between gap-3 rounded-2xl bg-surface p-3.5"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-bold text-ink">{contact.name}</span>
-                        <span className="shrink-0 rounded-full bg-forest/10 px-2 py-0.5 text-[10px] font-semibold text-forest">
-                          {contact.relationship}
-                        </span>
+                {contacts.map((contact) => {
+                  const telHref = sanitizeTelHref(contact.phone);
+                  return (
+                    <div
+                      key={contact.id}
+                      className="flex items-center justify-between gap-3 rounded-2xl bg-surface p-3.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-sm font-bold text-ink">
+                            {contact.name}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-forest/10 px-2 py-0.5 text-[10px] font-semibold text-forest">
+                            {contact.relationship}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <Phone className="size-3 text-forest" />
+                          <span className="font-mono">{contact.phone}</span>
+                        </div>
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <Phone className="size-3 text-forest" />
-                        <span className="font-mono">{contact.phone}</span>
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => startEdit(contact)}
-                        aria-label={`${t("profile.emergency.edit")} ${contact.name}`}
-                        className="pressable flex size-9 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-strong hover:text-ink active:scale-[0.97]"
-                      >
-                        <Edit2 className="size-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(contact.id)}
-                        aria-label={`${t("profile.emergency.delete")} ${contact.name}`}
-                        className="pressable flex size-9 items-center justify-center rounded-full text-destructive/80 hover:bg-destructive/10 hover:text-destructive active:scale-[0.97]"
-                      >
-                        <Trash2 className="size-4" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        {telHref && (
+                          <a
+                            href={telHref}
+                            aria-label={`${t("profile.member.call")} ${contact.name}`}
+                            className="pressable flex size-9 items-center justify-center rounded-full bg-mint text-forest active:scale-[0.97]"
+                          >
+                            <Phone className="size-4" />
+                          </a>
+                        )}
+                        {!readOnly && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEdit(contact)}
+                              aria-label={`${t("profile.emergency.edit")} ${contact.name}`}
+                              className="pressable flex size-9 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-strong hover:text-ink active:scale-[0.97]"
+                            >
+                              <Edit2 className="size-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(contact.id)}
+                              aria-label={`${t("profile.emergency.delete")} ${contact.name}`}
+                              className="pressable flex size-9 items-center justify-center rounded-full text-destructive/80 hover:bg-destructive/10 hover:text-destructive active:scale-[0.97]"
+                            >
+                              <Trash2 className="size-4" />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
-            {/* Add Button */}
-            {contacts.length < 3 ? (
+            {/* Add Button (adults/owner only) */}
+            {readOnly ? (
+              <div className="flex items-center justify-center gap-1.5 rounded-2xl bg-surface px-3 py-2.5 text-xs text-muted-foreground">
+                <Lock className="size-3.5 shrink-0" />
+                <span>{t("profile.emergency.adultsOnly")}</span>
+              </div>
+            ) : contacts.length < 3 ? (
               <Button
                 type="button"
                 variant="soft"

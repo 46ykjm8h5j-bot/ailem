@@ -21,7 +21,6 @@ import {
 } from "lucide-react";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
 import {
-  Avatar,
   Button,
   IconButton,
   SegmentedControl,
@@ -29,7 +28,9 @@ import {
   Toggle,
 } from "@/components/ailem/primitives";
 import type { AccountData } from "@/features/account/functions";
-import { initials } from "@/features/account/rules";
+import { resolveMemberAvatarProps } from "@/features/profile/firebaseRepository";
+import { MemberAvatar } from "@/features/profile/MemberAvatar";
+import type { MapColor } from "@/features/profile/types";
 import { useT } from "@/i18n";
 import { localizedDate, calendarLocale, weekDates } from "@/lib/calendar";
 import { cn } from "@/lib/utils";
@@ -49,7 +50,7 @@ import { EventEditor } from "./EventEditor";
 import { QuickAdd } from "./QuickAdd";
 import { ErrorNotice, DeleteConfirmation, useOrganizerAction } from "./Common";
 
-const MEMBER_TONES = ["mint", "blue", "peach", "sage"] as const;
+const MEMBER_COLORS: readonly MapColor[] = ["mint", "sky", "coral", "amber", "forest", "rose"];
 const PULL_TRIGGER = 64;
 
 const isReducedMotion = () =>
@@ -539,27 +540,38 @@ export function Calendar({ account }: { account: AccountData }) {
         >
           {t("m2.all")}
         </Button>
-        {activeMembers.map((m, idx) => (
-          <Button
-            key={m.id}
-            variant="soft"
-            aria-pressed={member === m.id}
-            onClick={() => setMember(m.id)}
-            className={cn(
-              "shrink-0 px-3 text-xs",
-              member === m.id
-                ? "bg-forest text-primary-foreground shadow-soft"
-                : "bg-white text-muted-foreground shadow-soft",
-            )}
-          >
-            <Avatar
-              initials={initials(m.display_name)}
-              tone={MEMBER_TONES[idx % MEMBER_TONES.length]!}
-              size={24}
-            />
-            <span>{m.display_name}</span>
-          </Button>
-        ))}
+        {activeMembers.map((m, idx) => {
+          const avatarProps = resolveMemberAvatarProps(
+            m,
+            MEMBER_COLORS[idx % MEMBER_COLORS.length]!,
+            familyId,
+          );
+          return (
+            <Button
+              key={m.id}
+              variant="soft"
+              aria-pressed={member === m.id}
+              onClick={() => setMember(m.id)}
+              className={cn(
+                "shrink-0 px-3 text-xs",
+                member === m.id
+                  ? "bg-forest text-primary-foreground shadow-soft"
+                  : "bg-white text-muted-foreground shadow-soft",
+              )}
+            >
+              <MemberAvatar
+                name={avatarProps.name}
+                avatar={avatarProps.avatar}
+                mapColor={avatarProps.mapColor}
+                familyId={avatarProps.familyId}
+                memberId={avatarProps.memberId}
+                size={24}
+                showRing={false}
+              />
+              <span>{m.display_name}</span>
+            </Button>
+          );
+        })}
       </div>
 
       {/* Conflict banner */}

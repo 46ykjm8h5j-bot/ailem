@@ -18,6 +18,7 @@ export type VoiceErrorCode =
   | "too_long"
   | "too_large"
   | "forbidden"
+  | "ayla_unavailable_for_role"
   | "unauthorized"
   | "server_error";
 
@@ -252,6 +253,8 @@ export async function transcribeAylaAudio(params: {
     const code = typeof payload.code === "string" ? payload.code : "";
     if (res.status === 429 || code === "rate_limit") return { ok: false, code: "rate_limit" };
     if (res.status === 401 || code === "unauthorized") return { ok: false, code: "unauthorized" };
+    if (code === "ayla_unavailable_for_role")
+      return { ok: false, code: "ayla_unavailable_for_role" };
     if (res.status === 403 || code === "forbidden") return { ok: false, code: "forbidden" };
     if (res.status === 413 || code === "audio_too_large") return { ok: false, code: "too_large" };
     if (code === "audio_too_long") return { ok: false, code: "too_long" };

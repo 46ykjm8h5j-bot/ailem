@@ -1,9 +1,10 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, Check, ChevronDown, MoreHorizontal, Plus, X } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
 import type { AccountData } from "@/features/account/functions";
 import { Sticker } from "@/features/stickers/Sticker";
 import { useT } from "@/i18n";
 import { localizedDate } from "@/lib/calendar";
+import { dayPart } from "@/lib/greeting";
 import { cn } from "@/lib/utils";
 import { EventBadge } from "./Calendar";
 import {
@@ -16,15 +17,29 @@ import {
   formatInCountdown,
   formatTime24,
   getDoneKey,
+  getTodayHeaderStatus,
   isHomeHintDismissed,
   type DoneEntry,
 } from "./homeEvents";
-import { dayInZone, type Occurrence } from "./time";
+import { dayInZone, localFields, type Occurrence } from "./time";
 
 function isReducedMotion(): boolean {
   return (
     typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
   );
+}
+
+function stickerForDayPart(part: ReturnType<typeof dayPart>): string {
+  switch (part) {
+    case "morning":
+      return "sprout";
+    case "afternoon":
+      return "clover";
+    case "evening":
+      return "house";
+    case "night":
+      return "sleep";
+  }
 }
 
 export const HomeTimeline = memo(function HomeTimeline({
@@ -39,6 +54,8 @@ export const HomeTimeline = memo(function HomeTimeline({
   onAddEvent,
   onSeeAll,
   sectionTitle,
+  headerRight,
+  afterHeaderSlot,
   deviceNoteVisible,
   onDismissDeviceNote,
 }: {
@@ -53,6 +70,8 @@ export const HomeTimeline = memo(function HomeTimeline({
   onAddEvent: () => void;
   onSeeAll: () => void;
   sectionTitle: string;
+  headerRight?: ReactNode;
+  afterHeaderSlot?: ReactNode;
   deviceNoteVisible: boolean;
   onDismissDeviceNote: () => void;
 }) {
@@ -71,6 +90,13 @@ export const HomeTimeline = memo(function HomeTimeline({
   }, [occurrences, today]);
 
   const activeToday = useMemo(() => dayInZone(new Date(nowMs).toISOString(), zone), [nowMs, zone]);
+  const localHour = useMemo(() => {
+    const hh = Number.parseInt(
+      localFields(new Date(nowMs).toISOString(), zone).time.slice(0, 2),
+      10,
+    );
+    return Number.isFinite(hh) ? hh : new Date(nowMs).getHours();
+  }, [nowMs, zone]);
 
   const groups = useMemo(
     () => classifyTimelineOccurrences(occurrences, { nowMs, today: activeToday, zone }),
@@ -78,45 +104,72 @@ export const HomeTimeline = memo(function HomeTimeline({
   );
 
   const memberId = account.membership?.id ?? account.profile?.id ?? "self";
-  const hasAny = groups.hasAnyToday || groups.upcoming.length > 0;
+  const headerStatus = useMemo(() => getTodayHeaderStatus(groups), [groups]);
   const hasEditable = occurrences.some((o) => canEditHomeEvent(o.event, account));
-  const todayCount =
-    groups.allDay.length +
-    groups.now.length +
-    (groups.next ? 1 : 0) +
-    groups.later.length +
-    groups.earlier.length;
-  const totalCount = todayCount + groups.upcoming.length;
-
   const isDone = (o: Occurrence) => Boolean(doneMap[getDoneKey(memberId, o.event.id, o.date)]);
 
+  const heroNow = groups.now[0] ?? null;
+  const heroNext = !heroNow ? groups.next : null;
+  const heroOccurrence = heroNow ?? heroNext?.occurrence ?? null;
+  const extraNow = heroNow ? groups.now.slice(1) : [];
+  const remainingLater =
+    heroNow && groups.next ? [groups.next.occurrence, ...groups.later] : groups.later;
+  const hasRemainingRows =
+    extraNow.length > 0 ||
+    groups.allDay.length > 0 ||
+    remainingLater.length > 0 ||
+    groups.upcoming.length > 0;
+  const nothingRemainsToday = headerStatus.remainingCount === 0;
+  const currentDayPart = dayPart(localHour);
+
+  const shortDate = useMemo(
+    () => localizedDate(activeToday, lang, { day: "numeric", month: "short" }),
+    [activeToday, lang],
+  );
+
+  const countLabel =
+    headerStatus.kind === "count"
+      ? t("real.home.remainingCount").replace("{n}", String(headerStatus.remainingCount))
+      : headerStatus.kind === "all_done"
+        ? t("real.home.allDone")
+        : "";
+
   return (
-    <section data-testid="home-timeline-section" aria-label={sectionTitle}>
-      <div className="mb-2 flex min-h-10 items-center gap-2">
-        <CalendarDays className="size-4 text-muted-foreground" strokeWidth={1.75} aria-hidden />
-        <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-muted-foreground">
-          {sectionTitle}
-        </h2>
-        <span
-          data-testid="home-timeline-count"
-          className="rounded-full bg-surface-strong px-2 py-0.5 text-[11px] font-bold tabular-nums text-muted-foreground"
-        >
-          {totalCount}
-        </span>
-        <span className="flex-1" />
-        <button
-          type="button"
-          onClick={onSeeAll}
-          className="pressable min-h-11 rounded-full px-3 text-sm font-semibold text-forest"
-        >
-          {t("home.seeAll")}
-        </button>
+    <section data-testid="home-timeline-section" aria-label={sectionTitle} className="space-y-3">
+      <div className="flex min-h-10 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <h2 className="text-[20px] font-semibold leading-tight tracking-[-0.02em] text-ink">
+            {sectionTitle}
+          </h2>
+          <span className="text-[13px] font-medium text-muted-foreground">{shortDate}</span>
+          {countLabel && (
+            <span
+              data-testid="home-timeline-count"
+              className="text-[13px] font-medium text-muted-foreground"
+            >
+              · {countLabel}
+            </span>
+          )}
+        </div>
+        {headerRight ? (
+          <div className="shrink-0">{headerRight}</div>
+        ) : (
+          <button
+            type="button"
+            onClick={onSeeAll}
+            className="pressable min-h-11 shrink-0 rounded-full px-2.5 text-sm font-semibold text-forest"
+          >
+            {t("home.seeAll")}
+          </button>
+        )}
       </div>
+
+      {afterHeaderSlot}
 
       {hasEditable && !holdHintDismissed && (
         <div
           data-testid="home-hold-edit-hint"
-          className="mb-2.5 flex items-center justify-between gap-2 rounded-[14px] bg-surface/80 px-3 py-1.5 text-xs text-muted-foreground"
+          className="flex items-center justify-between gap-2 rounded-[14px] bg-surface px-3 py-1.5 text-xs text-muted-foreground"
         >
           <span>{t("real.home.holdEditHint")}</span>
           <button
@@ -136,40 +189,106 @@ export const HomeTimeline = memo(function HomeTimeline({
       {deviceNoteVisible && (
         <div
           data-testid="home-device-done-note"
-          className="mb-2.5 flex items-center justify-between gap-2 rounded-[14px] bg-mint/55 px-3 py-1.5 text-xs font-medium text-forest"
+          className="flex items-center justify-between gap-2 rounded-[14px] bg-mint px-3 py-1.5 text-xs font-medium text-forest"
         >
           <span>{t("real.home.deviceDoneNote")}</span>
           <button
             type="button"
             aria-label={t("real.home.dismiss")}
             onClick={onDismissDeviceNote}
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-forest/80 hover:bg-mint"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-forest/80 hover:bg-surface-strong"
           >
             <X className="size-3.5" aria-hidden />
           </button>
         </div>
       )}
 
-      {!hasAny ? (
+      {/* HERO CARD: happening now, next event, or calm empty card */}
+      {heroNow && (
+        <div data-testid="timeline-now">
+          <TimelineEventRow
+            account={account}
+            occurrence={heroNow}
+            done={isDone(heroNow)}
+            variant="heroNow"
+            badgeLabel={t("real.home.timeline.nowUntil").replace(
+              "{time}",
+              formatTime24(heroNow.end, zone),
+            )}
+            timeLabel={`${formatTime24(heroNow.start, zone)}–${formatTime24(heroNow.end, zone)}`}
+            zone={zone}
+            onToggleDone={onToggleDone}
+            onOpenDetails={onOpenDetails}
+            onOpenSettings={onOpenSettings}
+          />
+        </div>
+      )}
+
+      {heroNext && (
+        <div data-testid="timeline-next">
+          <TimelineEventRow
+            account={account}
+            occurrence={heroNext.occurrence}
+            done={isDone(heroNext.occurrence)}
+            variant="heroNext"
+            badgeLabel={formatInCountdown(heroNext.startsInMs, t)}
+            timeLabel={formatTime24(heroNext.occurrence.start, zone)}
+            zone={zone}
+            onToggleDone={onToggleDone}
+            onOpenDetails={onOpenDetails}
+            onOpenSettings={onOpenSettings}
+          />
+        </div>
+      )}
+
+      {nothingRemainsToday && (
         <div
           data-testid="home-timeline-empty"
-          className="flex flex-col items-center gap-2.5 rounded-[20px] bg-white p-4 text-center shadow-soft"
+          className="flex items-center gap-3 rounded-[20px] border border-hairline bg-card p-4 shadow-soft"
         >
-          <Sticker name="clover" size={40} />
-          <p className="text-sm font-medium text-muted-foreground">{t("real.home.emptyEvents")}</p>
-          <button
-            type="button"
-            data-testid="home-empty-add-event"
-            onClick={onAddEvent}
-            className="pressable inline-flex min-h-11 items-center gap-1.5 rounded-full bg-mint px-4 text-sm font-semibold text-forest"
-          >
-            <Plus className="size-4" strokeWidth={2.2} aria-hidden />
-            <span>{t("real.home.addEvent")}</span>
-          </button>
+          <Sticker name={stickerForDayPart(currentDayPart)} size={32} className="shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium leading-snug text-ink">
+              {t(`real.home.emptyEvents.${currentDayPart}`)}
+            </p>
+            <button
+              type="button"
+              data-testid="home-empty-add-event"
+              onClick={onAddEvent}
+              className="pressable mt-1 inline-flex min-h-11 items-center px-0 text-sm font-semibold text-forest"
+            >
+              + {t("real.home.addEvent")}
+            </button>
+          </div>
         </div>
-      ) : (
-        <div className="space-y-3 rounded-[20px] bg-white p-4 shadow-soft">
-          {/* All-day row(s) at the top */}
+      )}
+
+      {/* Remaining events today + future days in Family mode */}
+      {hasRemainingRows && (
+        <div className="space-y-3 rounded-[20px] border border-hairline bg-card p-4 shadow-soft">
+          {extraNow.length > 0 && (
+            <div data-testid="timeline-now-extra" className="space-y-2">
+              {extraNow.map((o) => (
+                <TimelineEventRow
+                  key={o.key}
+                  account={account}
+                  occurrence={o}
+                  done={isDone(o)}
+                  variant="standard"
+                  badgeLabel={t("real.home.timeline.nowUntil").replace(
+                    "{time}",
+                    formatTime24(o.end, zone),
+                  )}
+                  timeLabel={`${formatTime24(o.start, zone)}–${formatTime24(o.end, zone)}`}
+                  zone={zone}
+                  onToggleDone={onToggleDone}
+                  onOpenDetails={onOpenDetails}
+                  onOpenSettings={onOpenSettings}
+                />
+              ))}
+            </div>
+          )}
+
           {groups.allDay.length > 0 && (
             <div data-testid="timeline-all-day" className="space-y-1.5">
               {groups.allDay.map((o) => (
@@ -189,53 +308,13 @@ export const HomeTimeline = memo(function HomeTimeline({
             </div>
           )}
 
-          {/* Happening now */}
-          {groups.now.length > 0 && (
-            <div data-testid="timeline-now" className="space-y-2">
-              {groups.now.map((o) => (
-                <TimelineEventRow
-                  key={o.key}
-                  account={account}
-                  occurrence={o}
-                  done={isDone(o)}
-                  variant="now"
-                  badgeLabel={t("real.home.timeline.now")}
-                  timeLabel={`${formatTime24(o.start, zone)}–${formatTime24(o.end, zone)}`}
-                  zone={zone}
-                  onToggleDone={onToggleDone}
-                  onOpenDetails={onOpenDetails}
-                  onOpenSettings={onOpenSettings}
-                />
-              ))}
-            </div>
-          )}
-
-          {/* Next event with live "in X min" label */}
-          {groups.next && (
-            <div data-testid="timeline-next">
-              <TimelineEventRow
-                account={account}
-                occurrence={groups.next.occurrence}
-                done={isDone(groups.next.occurrence)}
-                variant="next"
-                badgeLabel={`${t("real.home.timeline.next")} · ${formatInCountdown(groups.next.startsInMs, t)}`}
-                timeLabel={formatTime24(groups.next.occurrence.start, zone)}
-                zone={zone}
-                onToggleDone={onToggleDone}
-                onOpenDetails={onOpenDetails}
-                onOpenSettings={onOpenSettings}
-              />
-            </div>
-          )}
-
-          {/* Rest of today */}
-          {groups.later.length > 0 && (
+          {remainingLater.length > 0 && (
             <div data-testid="timeline-later" className="space-y-1">
-              <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground">
+              <p className="text-[12px] font-semibold text-muted-foreground">
                 {t("real.home.timeline.later")}
               </p>
               <div className="divide-y divide-hairline">
-                {groups.later.map((o) => (
+                {remainingLater.map((o) => (
                   <TimelineEventRow
                     key={o.key}
                     account={account}
@@ -253,55 +332,25 @@ export const HomeTimeline = memo(function HomeTimeline({
             </div>
           )}
 
-          {/* Earlier today (collapsed by default) */}
-          {groups.earlier.length > 0 && (
-            <div data-testid="timeline-earlier" className="border-t border-hairline pt-2">
-              <button
-                type="button"
-                data-testid="earlier-today-toggle"
-                aria-expanded={showEarlier}
-                onClick={() => setShowEarlier((prev) => !prev)}
-                className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-1 text-left text-xs font-bold uppercase tracking-[0.08em] text-muted-foreground"
-              >
-                <span>
-                  {t("real.home.timeline.earlier")} ({groups.earlier.length})
-                </span>
-                <ChevronDown
-                  className={cn("size-4 transition-transform", showEarlier && "rotate-180")}
-                  aria-hidden
-                />
-              </button>
-              {showEarlier && (
-                <div className="mt-1 divide-y divide-hairline">
-                  {groups.earlier.map((o) => (
-                    <TimelineEventRow
-                      key={o.key}
-                      account={account}
-                      occurrence={o}
-                      done={isDone(o)}
-                      variant="earlier"
-                      passed={!isDone(o)}
-                      timeLabel={formatTime24(o.start, zone)}
-                      zone={zone}
-                      onToggleDone={onToggleDone}
-                      onOpenDetails={onOpenDetails}
-                      onOpenSettings={onOpenSettings}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Future days in Family mode */}
           {groups.upcoming.length > 0 && (
             <div
               data-testid="timeline-upcoming"
               className="space-y-1 border-t border-hairline pt-2.5"
             >
-              <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground">
-                {t("real.home.timeline.upcoming")}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[12px] font-semibold text-muted-foreground">
+                  {t("real.home.timeline.upcoming")}
+                </p>
+                {headerRight && (
+                  <button
+                    type="button"
+                    onClick={onSeeAll}
+                    className="pressable min-h-9 rounded-full px-2 text-xs font-semibold text-forest"
+                  >
+                    {t("home.seeAll")}
+                  </button>
+                )}
+              </div>
               <div className="divide-y divide-hairline">
                 {groups.upcoming.map((o) => {
                   const dayLabel = localizedDate(o.date, lang, {
@@ -330,6 +379,63 @@ export const HomeTimeline = memo(function HomeTimeline({
           )}
         </div>
       )}
+
+      {/* Earlier today always at the very end, collapsed by default */}
+      {groups.earlier.length > 0 && (
+        <div
+          data-testid="timeline-earlier"
+          className="rounded-[18px] border border-hairline bg-surface px-3.5 py-1"
+        >
+          <button
+            type="button"
+            data-testid="earlier-today-toggle"
+            aria-expanded={showEarlier}
+            onClick={() => setShowEarlier((prev) => !prev)}
+            className="flex min-h-11 w-full items-center justify-between gap-2 text-left text-xs font-semibold text-muted-foreground"
+          >
+            <span>
+              {t("real.home.timeline.earlier")} ({groups.earlier.length})
+            </span>
+            <ChevronDown
+              className={cn("size-4 transition-transform", showEarlier && "rotate-180")}
+              aria-hidden
+            />
+          </button>
+          {showEarlier && (
+            <div className="mt-1 divide-y divide-hairline border-t border-hairline">
+              {groups.earlier.map((o) => (
+                <TimelineEventRow
+                  key={o.key}
+                  account={account}
+                  occurrence={o}
+                  done={isDone(o)}
+                  variant="earlier"
+                  passed={!isDone(o)}
+                  timeLabel={formatTime24(o.start, zone)}
+                  zone={zone}
+                  onToggleDone={onToggleDone}
+                  onOpenDetails={onOpenDetails}
+                  onOpenSettings={onOpenSettings}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {headerRight &&
+        (heroOccurrence || groups.allDay.length > 0) &&
+        groups.upcoming.length === 0 && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onSeeAll}
+              className="pressable min-h-9 rounded-full px-2 text-xs font-semibold text-forest"
+            >
+              {t("home.seeAll")}
+            </button>
+          </div>
+        )}
     </section>
   );
 });
@@ -350,7 +456,7 @@ function TimelineEventRow({
   account: AccountData;
   occurrence: Occurrence;
   done: boolean;
-  variant: "allDay" | "now" | "next" | "standard" | "earlier";
+  variant: "allDay" | "heroNow" | "heroNext" | "standard" | "earlier";
   badgeLabel?: string;
   timeLabel: string;
   subtitlePrefix?: string;
@@ -424,7 +530,7 @@ function TimelineEventRow({
     onOpenDetails(occurrence);
   };
 
-  const isFeatured = variant === "now" || variant === "next";
+  const isHero = variant === "heroNow" || variant === "heroNext";
   const barTone = categoryBarClass(occurrence.event.category);
 
   return (
@@ -434,9 +540,11 @@ function TimelineEventRow({
       data-passed={passed ? "true" : "false"}
       className={cn(
         "relative flex items-center gap-2 overflow-hidden transition-[opacity,transform] duration-150",
-        variant === "allDay" && "rounded-[14px] bg-mint/45 px-2.5 py-2",
-        variant === "now" && "rounded-[16px] bg-mint/55 px-2.5 py-3 ring-1 ring-forest/20",
-        variant === "next" && "rounded-[16px] bg-surface px-2.5 py-3",
+        variant === "allDay" && "rounded-[14px] bg-mint/65 px-2.5 py-2",
+        variant === "heroNow" &&
+          "rounded-[22px] border border-forest/20 bg-gradient-to-br from-mint via-mint/70 to-card px-3 py-3.5 shadow-soft",
+        variant === "heroNext" &&
+          "rounded-[22px] border border-hairline bg-gradient-to-br from-mint/75 via-surface to-card px-3 py-3.5 shadow-soft",
         (variant === "standard" || variant === "earlier") && "py-2",
         done && "opacity-55",
         !done && passed && "opacity-75",
@@ -485,8 +593,8 @@ function TimelineEventRow({
           className={cn(
             "inline-flex size-6 items-center justify-center rounded-full border-2 transition-colors",
             done
-              ? cn("border-forest bg-forest text-white", !reduced && "pop-in")
-              : "border-muted-foreground/45 bg-white text-transparent",
+              ? cn("border-forest bg-forest text-primary-foreground", !reduced && "pop-in")
+              : "border-muted-foreground/45 bg-card text-transparent",
           )}
         >
           <Check className="size-3.5" strokeWidth={2.75} aria-hidden />
@@ -511,57 +619,80 @@ function TimelineEventRow({
         <span
           className={cn(
             "w-1 shrink-0 rounded-full",
-            isFeatured ? "h-10 w-1.5" : variant === "allDay" ? "h-6" : "h-8",
+            isHero ? "w-1.5 self-stretch" : variant === "allDay" ? "h-6" : "h-8",
             barTone,
           )}
           aria-hidden
         />
         <div className="min-w-0 flex-1">
-          {badgeLabel && (
-            <p className="mb-0.5 text-[11px] font-bold uppercase tracking-[0.06em] text-forest">
-              {badgeLabel}
-            </p>
-          )}
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            {variant !== "allDay" && (
-              <span className="shrink-0 text-[13px] font-bold tabular-nums text-ink">
-                {timeLabel}
-              </span>
-            )}
-            {variant === "allDay" && (
-              <span className="shrink-0 rounded-full bg-forest/10 px-2 py-0.5 text-[11px] font-bold text-forest">
-                {timeLabel}
-              </span>
-            )}
-            <span
-              data-done={done ? "true" : "false"}
-              className={cn(
-                "strike min-w-0 break-words font-semibold text-ink",
-                isFeatured ? "text-[16px] font-bold" : "text-[14px]",
-                !done && passed && "text-muted-foreground",
+          {isHero ? (
+            <>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="text-[16px] font-extrabold tabular-nums text-ink">
+                  {timeLabel}
+                </span>
+                {badgeLabel && (
+                  <span className="text-[12px] font-bold text-forest">{badgeLabel}</span>
+                )}
+              </div>
+              <p
+                data-done={done ? "true" : "false"}
+                className="strike mt-0.5 min-w-0 break-words text-[17px] font-bold leading-snug text-ink"
+              >
+                {occurrence.event.title}
+              </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <EventBadge category={occurrence.event.category} />
+                {occurrence.event.location_text && (
+                  <span className="min-w-0 truncate text-xs text-muted-foreground">
+                    {occurrence.event.location_text}
+                  </span>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              {badgeLabel && (
+                <p className="mb-0.5 text-[11px] font-bold text-forest">{badgeLabel}</p>
               )}
-            >
-              {occurrence.event.title}
-            </span>
-          </div>
-          {(subtitlePrefix || occurrence.event.location_text) && (
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-              {[subtitlePrefix, occurrence.event.location_text].filter(Boolean).join(" · ")}
-            </p>
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                {variant !== "allDay" && (
+                  <span className="shrink-0 text-[13px] font-bold tabular-nums text-ink">
+                    {timeLabel}
+                  </span>
+                )}
+                {variant === "allDay" && (
+                  <span className="shrink-0 rounded-full bg-forest/10 px-2 py-0.5 text-[11px] font-bold text-forest">
+                    {timeLabel}
+                  </span>
+                )}
+                <span
+                  data-done={done ? "true" : "false"}
+                  className={cn(
+                    "strike min-w-0 break-words text-[14px] font-semibold text-ink",
+                    !done && passed && "text-muted-foreground",
+                  )}
+                >
+                  {occurrence.event.title}
+                </span>
+              </div>
+              {(subtitlePrefix || occurrence.event.location_text) && (
+                <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                  {[subtitlePrefix, occurrence.event.location_text].filter(Boolean).join(" · ")}
+                </p>
+              )}
+            </>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {!done && passed && (
-            <span
-              data-testid={`event-passed-badge-${occurrence.key}`}
-              className="rounded-full bg-surface-strong px-2 py-0.5 text-[11px] font-semibold text-muted-foreground"
-            >
-              {t("real.home.timeline.passed")}
-            </span>
-          )}
-          {isFeatured && !passed && <EventBadge category={occurrence.event.category} />}
-        </div>
+        {!isHero && !done && passed && (
+          <span
+            data-testid={`event-passed-badge-${occurrence.key}`}
+            className="shrink-0 rounded-full bg-surface-strong px-2 py-0.5 text-[11px] font-semibold text-muted-foreground"
+          >
+            {t("real.home.timeline.passed")}
+          </span>
+        )}
       </button>
 
       {/* Discoverability "..." button for editors */}

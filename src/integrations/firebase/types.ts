@@ -426,3 +426,80 @@ export interface PingSettingsRow {
   mutedMemberIds: string[];
   updatedAt: string;
 }
+
+export type MessageThreadType = "family" | "direct";
+export type ThreadMessageKind = "text" | "sticker";
+export type MessageReactionKey = "heart" | "hug" | "thank_you" | "well_done" | "celebrate" | "boo";
+
+export interface ThreadLastMessage {
+  id: string;
+  sender_id: string;
+  kind: ThreadMessageKind;
+  preview: string;
+  at: string;
+}
+
+export interface FamilyThreadRow {
+  id: "family";
+  family_id: string;
+  type: "family";
+  last_message: ThreadLastMessage | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DirectThreadRow {
+  id: string;
+  family_id: string;
+  type: "direct";
+  member_ids: [string, string];
+  last_message: ThreadLastMessage | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type MessageThreadRow = FamilyThreadRow | DirectThreadRow;
+
+export interface ThreadMessageReplyTo {
+  id: string;
+  sender_id: string;
+  preview: string;
+}
+
+export interface ThreadMessageRow {
+  id: string;
+  thread_id: string;
+  sender_id: string;
+  kind: ThreadMessageKind;
+  text: string;
+  sticker?: string | null;
+  reply_to?: ThreadMessageReplyTo | null;
+  reactions: Record<string, MessageReactionKey>;
+  deleted: boolean;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  created_at: string;
+}
+
+export interface ThreadReadRow {
+  member_id: string;
+  last_read_at: string;
+  last_read_message_id: string | null;
+}
+
+export interface MessageRateLimitRow {
+  memberId: string;
+  windowStart: string;
+  count: number;
+  lastMessageId: string;
+  lastSentAt: string;
+  updatedAt: string;
+}
+
+export interface ThreadPrefRow {
+  member_id: string;
+  thread_id: string;
+  pinned: boolean;
+  muted: boolean;
+  updated_at: string;
+}

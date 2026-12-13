@@ -1,6 +1,8 @@
 import { MessageCircle, Phone, MapPin, ShieldAlert } from "lucide-react";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
+import { sanitizeTelHref } from "@/features/safety/logic";
 import { useT } from "@/i18n";
+import { canReadMemberPhone } from "./firebaseRepository";
 import { MemberAvatar } from "./MemberAvatar";
 import type { FamilyMemberProfile, RoleType } from "./types";
 
@@ -9,6 +11,8 @@ export interface MemberCardProps {
   onClose: () => void;
   member: FamilyMemberProfile | null;
   myRole: RoleType;
+  myMemberId?: string;
+  familyId?: string;
   onOpenMessage?: (memberId: string) => void;
   onShowOnMap?: (memberId: string) => void;
 }
@@ -18,6 +22,8 @@ export function MemberCard({
   onClose,
   member,
   myRole,
+  myMemberId,
+  familyId,
   onOpenMessage,
   onShowOnMap,
 }: MemberCardProps) {
@@ -25,10 +31,16 @@ export function MemberCard({
 
   if (!member) return null;
 
-  // Honesty & Safety: A child cannot see other members' birthdays or phones unless they are adults/guardians
-  const isChildViewing = myRole === "child";
-  const isTargetAdult = member.role === "adult" || member.role === "owner";
-  const canSeeContactAndBirthday = !isChildViewing || isTargetAdult;
+  // Honesty & Safety: Mirrors firestore.rules memberContacts read rule
+  // (adults/owner see all; child/teen see own phone and active adults/owner only)
+  const canSeeContactAndBirthday = canReadMemberPhone({
+    viewerRole: myRole,
+    viewerMemberId: myMemberId ?? "",
+    targetRole: member.role,
+    targetMemberId: member.id,
+  });
+
+  const telHref = canSeeContactAndBirthday && member.phone ? sanitizeTelHref(member.phone) : null;
 
   const roleLabel =
     member.role === "owner"
@@ -48,6 +60,8 @@ export function MemberCard({
             name={member.displayName}
             avatar={member.avatar}
             mapColor={member.mapColor}
+            familyId={familyId}
+            memberId={member.id}
             size={96}
           />
         </div>
@@ -89,10 +103,10 @@ export function MemberCard({
             </button>
           )}
 
-          {/* Call action */}
-          {canSeeContactAndBirthday && member.phone ? (
+          {/* Call action (permission-gated via canReadMemberPhone) */}
+          {telHref ? (
             <a
-              href={`tel:${member.phone.replace(/\s+/g, "")}`}
+              href={telHref}
               className="pressable flex flex-1 min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-surface px-3 text-xs font-bold text-ink hover:bg-surface-strong active:scale-[0.97]"
             >
               <Phone className="size-4 text-forest" />

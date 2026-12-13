@@ -688,8 +688,8 @@
 }
 .calendar-add-dock {
   position: fixed;
-  right: max(20px, calc((100vw - 512px) / 2 + 20px));
-  bottom: max(104px, calc(92px + env(safe-area-inset-bottom)));
+  right: max(16px, calc((100vw - 512px) / 2 + 16px));
+  bottom: max(100px, calc(88px + env(safe-area-inset-bottom)));
   z-index: 20;
 }
 .calendar-toast {
@@ -722,9 +722,47 @@
   --finance-neutral: oklch(0.64 0.035 150);
 }
 .dark {
+  --bg-top: #0f2017;
+  --bg-mid: #0b1610;
+  --bg-bottom: #11241a;
+  --surface: #17291f;
+  --surface-strong: #1f3529;
+  --mint-btn: #1c3b29;
+  --accent: #5bbe7a;
+  --forest: #2e6b3a;
+  --forest-pressed: #275c32;
+  --text: #eef6f0;
+  --muted: #a1b6a9;
+  --pastel-blue: #1a2a3a;
+  --pastel-lavender: #252236;
+  --pastel-peach: #35241a;
+  --pastel-rose: #381e26;
+  --rose-ink: #f4a4b8;
+  --hairline: color-mix(in oklab, #eef6f0 13%, transparent);
+  --danger: #e26b5e;
+  --background: var(--bg-mid);
+  --foreground: var(--text);
+  --card: #13221a;
+  --card-foreground: var(--text);
+  --popover: #13221a;
+  --popover-foreground: var(--text);
+  --primary: #2e6b3a;
+  --primary-foreground: #ffffff;
+  --secondary: var(--mint-btn);
+  --secondary-foreground: #7ee09b;
+  --muted-foreground: var(--muted);
+  --accent-foreground: #7ee09b;
+  --border: var(--hairline);
+  --input: var(--surface-strong);
   --finance-blue: oklch(0.76 0.075 235);
   --finance-peach: oklch(0.79 0.095 64);
   --finance-neutral: oklch(0.73 0.035 150);
+}
+.dark .text-forest {
+  color: #7ee09b;
+}
+.dark .bg-white {
+  background-color: var(--card);
 }
 .exact-amount {
   display: block;

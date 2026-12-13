@@ -1110,6 +1110,212 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["memberId", "phone", "updatedAt"]
+    },
+    "FamilyThread": {
+      "title": "FamilyThread",
+      "description": "Family group thread ('family') or deterministic direct thread ('dm_<smaller>_<larger>').",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 260,
+          "pattern": "^(family|dm_[a-zA-Z0-9_\\-]+_[a-zA-Z0-9_\\-]+)$"
+        },
+        "family_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": { "type": "string", "enum": ["family", "direct"] },
+        "member_ids": {
+          "type": "array",
+          "description": "Present on direct threads only: sorted 2-element array [smallerMemberId, largerMemberId]."
+        },
+        "last_message": {
+          "type": "object",
+          "description": "Summary of latest message ({id, sender_id, kind, preview <= 80, at}) or null before first message.",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_\\-]+$"
+            },
+            "sender_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_\\-]+$"
+            },
+            "kind": { "type": "string", "enum": ["text", "sticker"] },
+            "preview": { "type": "string", "maxLength": 80 },
+            "at": { "type": "string", "format": "date-time" }
+          },
+          "required": ["id", "sender_id", "kind", "preview", "at"]
+        },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "family_id", "type", "last_message", "created_at", "updated_at"]
+    },
+    "ThreadMessage": {
+      "title": "ThreadMessage",
+      "description": "Plain-text or sticker message inside a family or direct thread with reactions and soft-delete support.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "thread_id": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 260,
+          "pattern": "^(family|dm_[a-zA-Z0-9_\\-]+_[a-zA-Z0-9_\\-]+)$"
+        },
+        "sender_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": { "type": "string", "enum": ["text", "sticker"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "sticker": {
+          "type": "string",
+          "enum": [
+            "briefcase",
+            "burger",
+            "car",
+            "check",
+            "cloche",
+            "clover",
+            "footprints",
+            "ghost",
+            "heart",
+            "hourglass",
+            "house",
+            "hug",
+            "miss_you",
+            "party",
+            "phone",
+            "pin",
+            "question_face",
+            "school",
+            "sleep",
+            "snowman",
+            "sprout",
+            "thank_you",
+            "turtle",
+            "wave",
+            "well_done"
+          ]
+        },
+        "reply_to": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_\\-]+$"
+            },
+            "sender_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_\\-]+$"
+            },
+            "preview": { "type": "string", "maxLength": 80 }
+          },
+          "required": ["id", "sender_id", "preview"]
+        },
+        "reactions": {
+          "type": "object",
+          "description": "Map of memberId to reaction key (heart, hug, thank_you, well_done, celebrate, boo)."
+        },
+        "deleted": { "type": "boolean" },
+        "deleted_at": { "type": "string", "format": "date-time" },
+        "deleted_by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "thread_id", "sender_id", "kind", "text", "reactions", "deleted", "created_at"]
+    },
+    "ThreadRead": {
+      "title": "ThreadRead",
+      "description": "Monotonic per-member read watermark inside a thread.",
+      "type": "object",
+      "properties": {
+        "member_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "last_read_at": { "type": "string", "format": "date-time" },
+        "last_read_message_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["member_id", "last_read_at", "last_read_message_id"]
+    },
+    "MessageRateLimit": {
+      "title": "MessageRateLimit",
+      "description": "Private rolling 24-hour message rate limit (max 500/day, min 700ms spacing) per member.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "windowStart": { "type": "string", "format": "date-time" },
+        "count": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "lastMessageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastSentAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "windowStart", "count", "lastMessageId", "lastSentAt", "updatedAt"]
+    },
+    "ThreadPref": {
+      "title": "ThreadPref",
+      "description": "Private per-member pin and mute preferences for a thread.",
+      "type": "object",
+      "properties": {
+        "member_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "thread_id": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 260,
+          "pattern": "^(family|dm_[a-zA-Z0-9_\\-]+_[a-zA-Z0-9_\\-]+)$"
+        },
+        "pinned": { "type": "boolean" },
+        "muted": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["member_id", "thread_id", "pinned", "muted", "updated_at"]
     }
   },
   "firestore": {
@@ -1280,6 +1486,26 @@
     "/families/{familyId}/memberContacts/{memberId}": {
       "schema": { "$ref": "#/entities/MemberContact" },
       "description": "Privacy-scoped member phone numbers."
+    },
+    "/families/{familyId}/threads/{threadId}": {
+      "schema": { "$ref": "#/entities/FamilyThread" },
+      "description": "Family group thread ('family') and deterministic direct threads ('dm_<smaller>_<larger>')."
+    },
+    "/families/{familyId}/threads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ThreadMessage" },
+      "description": "Plain-text and sticker messages inside a family or direct thread."
+    },
+    "/families/{familyId}/threads/{threadId}/reads/{memberId}": {
+      "schema": { "$ref": "#/entities/ThreadRead" },
+      "description": "Monotonic per-member read receipts inside a thread."
+    },
+    "/families/{familyId}/messageRateLimits/{memberId}": {
+      "schema": { "$ref": "#/entities/MessageRateLimit" },
+      "description": "Private rolling 24-hour message rate-limit state per member (max 500/day, 700ms min spacing)."
+    },
+    "/families/{familyId}/threadPrefs/{prefId}": {
+      "schema": { "$ref": "#/entities/ThreadPref" },
+      "description": "Private per-member pin and mute preferences keyed by {memberId}_{threadId}."
     }
   }
 }

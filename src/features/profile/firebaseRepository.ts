@@ -13,7 +13,7 @@ import {
   type DocumentData,
 } from "firebase/firestore";
 import { auth, db, handleFirestoreError, OperationType } from "@/integrations/firebase/firebase";
-import type { Lang, MemberAvatarField } from "@/integrations/firebase/types";
+import type { Lang, MemberAvatarField, MemberRow } from "@/integrations/firebase/types";
 import { STICKER_SVG } from "@/features/stickers/ailemStickers";
 import { deleteEmergencyContactClient, saveEmergencyContactClient } from "@/features/safety/api";
 import {
@@ -198,6 +198,33 @@ export function mapFirestoreAvatarToUi(
   return {
     kind: "initials",
     color: fallbackColor,
+  };
+}
+
+/**
+ * Shared mapper from a Firestore MemberRow to MemberAvatar props so every screen
+ * in the real app renders real photos, stickers, initials, and map_color rings consistently.
+ */
+export function resolveMemberAvatarProps(
+  member: Pick<MemberRow, "id" | "family_id" | "display_name" | "avatar" | "map_color">,
+  fallbackColor: MapColor = "forest",
+  familyIdOverride?: string | null,
+): {
+  name: string;
+  avatar: AvatarData;
+  mapColor: MapColor;
+  familyId: string | undefined;
+  memberId: string;
+} {
+  const familyId = familyIdOverride || member.family_id || undefined;
+  const mapColor = normalizeMapColor(member.map_color, fallbackColor);
+  const avatar = mapFirestoreAvatarToUi(member.avatar, mapColor, familyId, member.id);
+  return {
+    name: member.display_name,
+    avatar,
+    mapColor,
+    familyId,
+    memberId: member.id,
   };
 }
 
@@ -548,9 +575,8 @@ export class FirebaseProfileRepository implements ProfileRepository {
       avatar: avatarField,
       updated_at: serverTimestamp(),
     });
-    if (this.lastKnownAvatarKind === "photo") {
-      batch.delete(avatarRef);
-    }
+    // Always delete memberAvatars/{memberId} whenever leaving "photo" (rules allow deleting a missing doc)
+    batch.delete(avatarRef);
 
     try {
       await batch.commit();
@@ -563,9 +589,7 @@ export class FirebaseProfileRepository implements ProfileRepository {
       throw err;
     }
 
-    if (this.lastKnownAvatarKind === "photo") {
-      evictMemberAvatarCache(this.familyId, this.memberId);
-    }
+    evictMemberAvatarCache(this.familyId, this.memberId);
     this.lastKnownAvatarKind = input.kind;
     this.notify();
     return this.getMyProfile();

@@ -1,10 +1,16 @@
 import { GoogleGenAI, ThinkingLevel, Type, type FunctionDeclaration } from "@google/genai";
 import { z } from "zod";
-import type { AylaProposal, EventCategory, Lang } from "@/integrations/firebase/types";
-import { localToUTC } from "@/features/organizer/time";
+import type { AylaProposal, EventCategory, FamilyRole, Lang } from "@/integrations/firebase/types";
+import { addDate, localToUTC } from "@/features/organizer/time";
 import { categories } from "@/features/organizer/schemas";
-import { AYLA_MAX_HISTORY_TURNS, getAylaGeminiApiKey, getAylaGeminiModel } from "./config";
 import {
+  AYLA_MAX_HISTORY_TURNS,
+  getAylaGeminiApiKey,
+  getAylaGeminiModel,
+  isAylaYouthEnabled,
+} from "./config";
+import {
+  buildCompactContextSnapshot,
   loadPermittedAylaContext,
   verifyAndConsumeAylaRateLimit,
   type AylaUserContext,
@@ -15,6 +21,7 @@ import {
   CHILD_SAFETY_NOTICE,
   detectDominantTextLang,
   detectYouthDistress,
+  isYouthRole,
 } from "./safety";
 
 const requestSchema = z.object({
@@ -81,7 +88,7 @@ const proposeTaskTool: FunctionDeclaration = {
       visibility: { type: Type.STRING, description: "One of: family, private." },
       assigned_member_id: {
         type: Type.STRING,
-        description: "Optional member_id from family members list to assign this task to.",
+        description: "Optional member id from members list to assign this task to.",
       },
     },
     required: ["title"],
@@ -133,7 +140,7 @@ function addOneHour(hhmm: string): string {
   return `${nh}:${nm}`;
 }
 
-function toProposal(
+export function toProposal(
   name: string | undefined,
   args: Record<string, unknown> | undefined,
   ctx: AylaUserContext,
@@ -148,10 +155,15 @@ function toProposal(
     if (!title) return null;
     const allDay = Boolean(args["all_day"]);
     const date = normalizeDate(args["date"], ctx.todayIso);
-    const endDate = normalizeDate(args["end_date"], date);
+    const hasExplicitEndDate =
+      typeof args["end_date"] === "string" && /^\d{4}-\d{2}-\d{2}$/.test(args["end_date"].trim());
     const startTime = normalizeTime(args["start_time"], "09:00");
     const defaultEnd = addOneHour(startTime);
     const endTime = normalizeTime(args["end_time"], defaultEnd);
+    let endDate = normalizeDate(args["end_date"], date);
+    if (!allDay && !hasExplicitEndDate && endTime < startTime) {
+      endDate = addDate(date, 1);
+    }
 
     let startsAt: string;
     let endsAt: string;
@@ -299,17 +311,63 @@ const PROPOSAL_DEFAULT_COPY: Record<Lang, Record<AylaProposal["kind"], string>> 
   },
 };
 
+export interface AylaUsageMetadata {
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+  thoughtsTokenCount?: number;
+  thinkingTokenCount?: number;
+}
+
+export interface AylaTokenUsageLog {
+  event: "ayla_gemini_usage";
+  model: string;
+  role: FamilyRole;
+  prompt_tokens: number | null;
+  candidates_tokens: number | null;
+  thinking_tokens: number | null;
+}
+
+/**
+ * Formats a single privacy-safe JSON log line for Gemini token accounting.
+ * Contains ONLY token counts, model name, and role — never message text, names, or family data.
+ */
+export function formatAylaUsageLog(params: {
+  model: string;
+  role: FamilyRole;
+  usageMetadata?: AylaUsageMetadata | null;
+}): string {
+  const meta = params.usageMetadata;
+  const entry: AylaTokenUsageLog = {
+    event: "ayla_gemini_usage",
+    model: params.model,
+    role: params.role,
+    prompt_tokens: typeof meta?.promptTokenCount === "number" ? meta.promptTokenCount : null,
+    candidates_tokens:
+      typeof meta?.candidatesTokenCount === "number" ? meta.candidatesTokenCount : null,
+    thinking_tokens:
+      typeof meta?.thoughtsTokenCount === "number"
+        ? meta.thoughtsTokenCount
+        : typeof meta?.thinkingTokenCount === "number"
+          ? meta.thinkingTokenCount
+          : null,
+  };
+  return JSON.stringify(entry);
+}
+
 export interface AylaStreamChunk {
   text?: string;
   functionCalls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+  usageMetadata?: AylaUsageMetadata;
 }
 
 export interface AylaChatDeps {
   getApiKey?: () => string | undefined;
   getModel?: () => string;
+  isYouthEnabled?: () => boolean;
   verifyToken?: typeof verifyFirebaseBearerToken;
   loadContext?: typeof loadPermittedAylaContext;
   consumeRateLimit?: typeof verifyAndConsumeAylaRateLimit;
+  logUsage?: (jsonLine: string) => void;
   generateStream?: (params: {
     apiKey: string;
     model: string;
@@ -364,13 +422,35 @@ async function defaultGenerateStream(params: {
   return stream as unknown as AsyncIterable<AylaStreamChunk>;
 }
 
+export function createAylaConfigHandler(
+  deps: { isYouthEnabled?: () => boolean } = {},
+): (request: Request) => Promise<Response> {
+  const youthEnabledFn = deps.isYouthEnabled ?? isAylaYouthEnabled;
+  return async function handleAylaConfigRequest(request: Request): Promise<Response> {
+    if (request.method !== "GET") {
+      return jsonError(405, "method_not_allowed");
+    }
+    return new Response(JSON.stringify({ youthEnabled: youthEnabledFn() }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  };
+}
+
+export const handleAylaConfigRequest = createAylaConfigHandler();
+
 export function createAylaChatHandler(deps: AylaChatDeps = {}) {
   const getApiKey = deps.getApiKey ?? getAylaGeminiApiKey;
   const getModel = deps.getModel ?? getAylaGeminiModel;
+  const youthEnabledFn = deps.isYouthEnabled ?? isAylaYouthEnabled;
   const verifyToken = deps.verifyToken ?? verifyFirebaseBearerToken;
   const loadContext = deps.loadContext ?? loadPermittedAylaContext;
   const consumeRateLimit = deps.consumeRateLimit ?? verifyAndConsumeAylaRateLimit;
   const generateStream = deps.generateStream ?? defaultGenerateStream;
+  const logUsage = deps.logUsage ?? ((line: string) => console.info(line));
 
   return async function handleAylaChatRequest(request: Request): Promise<Response> {
     if (request.method !== "POST") {
@@ -410,6 +490,10 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
       return jsonError(500, "server_error");
     }
 
+    if (isYouthRole(ctx.role) && !youthEnabledFn()) {
+      return jsonError(403, "ayla_unavailable_for_role");
+    }
+
     try {
       await consumeRateLimit({
         familyId: ctx.familyId,
@@ -431,9 +515,16 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
     }
 
     const youthDistress = detectYouthDistress(parsed.data.message, ctx.role);
-    const replyLang = detectDominantTextLang(parsed.data.message, ctx.language);
+    const previousUserMessages = (parsed.data.history ?? [])
+      .filter((turn) => turn.role === "user")
+      .map((turn) => turn.text);
+    const replyLang = detectDominantTextLang(
+      parsed.data.message,
+      ctx.language,
+      previousUserMessages,
+    );
     const systemInstruction = buildAylaSystemPrompt({
-      language: ctx.language,
+      language: replyLang,
       role: ctx.role,
       displayName: ctx.displayName,
       memberId: ctx.memberId,
@@ -442,14 +533,8 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
       youthDistressDetected: youthDistress,
     });
 
-    // Server-built context payload wrapped in explicit read-only data markers
-    const contextSnapshot = {
-      family_members: ctx.members,
-      upcoming_events_next_14_days: ctx.events,
-      open_tasks: ctx.tasks,
-      grocery_lists: ctx.groceryLists,
-      open_grocery_items: ctx.groceryItems,
-    };
+    // Server-built compact local-time context payload wrapped in explicit read-only data markers
+    const contextSnapshot = buildCompactContextSnapshot(ctx);
 
     const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [
       {
@@ -486,6 +571,8 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
       parts: [{ text: parsed.data.message }],
     });
 
+    const modelName = getModel();
+
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
@@ -499,7 +586,7 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
 
           const geminiStream = await generateStream({
             apiKey,
-            model: getModel(),
+            model: modelName,
             systemInstruction,
             contents,
             allowTools: !youthDistress,
@@ -507,8 +594,13 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
 
           let totalText = "";
           let emittedProposal: AylaProposal | null = null;
+          let lastUsageMetadata: AylaUsageMetadata | null = null;
 
           for await (const chunk of geminiStream) {
+            if (chunk.usageMetadata) {
+              lastUsageMetadata = chunk.usageMetadata;
+            }
+
             if (typeof chunk.text === "string" && chunk.text.length > 0) {
               totalText += chunk.text;
               controller.enqueue(formatSse("delta", { text: chunk.text }));
@@ -525,6 +617,14 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
               }
             }
           }
+
+          logUsage(
+            formatAylaUsageLog({
+              model: modelName,
+              role: ctx.role,
+              usageMetadata: lastUsageMetadata,
+            }),
+          );
 
           if (!totalText.trim() && emittedProposal) {
             const fallback = PROPOSAL_DEFAULT_COPY[replyLang][emittedProposal.kind];

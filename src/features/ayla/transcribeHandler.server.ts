@@ -1,11 +1,13 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import { formatAylaUsageLog, type AylaUsageMetadata } from "./chatHandler.server";
 import {
   AYLA_VOICE_MAX_BYTES,
   AYLA_VOICE_MAX_SECONDS,
   getAylaGeminiApiKey,
   getAylaGeminiModel,
   getAylaTranscribeModel,
+  isAylaYouthEnabled,
 } from "./config";
 import {
   loadPermittedAylaContext,
@@ -13,6 +15,7 @@ import {
   type AylaUserContext,
 } from "./context.server";
 import { verifyFirebaseBearerToken } from "./firestoreRest.server";
+import { isYouthRole } from "./safety";
 
 const ALLOWED_AUDIO_MIME_BASES = new Set([
   "audio/webm",
@@ -88,20 +91,25 @@ function isModelUnavailableError(err: unknown): boolean {
   return /\b(404|NOT_FOUND|model.*not found|not supported for generateContent)\b/i.test(msg);
 }
 
+export type AylaTranscribeResult =
+  string | { text: string; usageMetadata?: AylaUsageMetadata | null };
+
 export interface AylaTranscribeDeps {
   getApiKey?: () => string | undefined;
   getModel?: () => string;
   getFallbackModel?: () => string;
+  isYouthEnabled?: () => boolean;
   verifyToken?: typeof verifyFirebaseBearerToken;
   loadContext?: typeof loadPermittedAylaContext;
   consumeRateLimit?: typeof verifyAndConsumeAylaRateLimit;
+  logUsage?: (jsonLine: string) => void;
   transcribeAudio?: (params: {
     apiKey: string;
     model: string;
     mimeType: string;
     audioBase64: string;
     prompt: string;
-  }) => Promise<string>;
+  }) => Promise<AylaTranscribeResult>;
 }
 
 async function defaultTranscribeAudio(params: {
@@ -110,7 +118,7 @@ async function defaultTranscribeAudio(params: {
   mimeType: string;
   audioBase64: string;
   prompt: string;
-}): Promise<string> {
+}): Promise<{ text: string; usageMetadata?: AylaUsageMetadata }> {
   const ai = new GoogleGenAI({
     apiKey: params.apiKey,
     httpOptions: { headers: { "User-Agent": "aistudio-build" } },
@@ -129,17 +137,22 @@ async function defaultTranscribeAudio(params: {
       ],
     },
   });
-  return response.text ?? "";
+  return {
+    text: response.text ?? "",
+    ...(response.usageMetadata ? { usageMetadata: response.usageMetadata } : {}),
+  };
 }
 
 export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
   const getApiKey = deps.getApiKey ?? getAylaGeminiApiKey;
   const getModel = deps.getModel ?? getAylaTranscribeModel;
   const getFallbackModel = deps.getFallbackModel ?? getAylaGeminiModel;
+  const youthEnabledFn = deps.isYouthEnabled ?? isAylaYouthEnabled;
   const verifyToken = deps.verifyToken ?? verifyFirebaseBearerToken;
   const loadContext = deps.loadContext ?? loadPermittedAylaContext;
   const consumeRateLimit = deps.consumeRateLimit ?? verifyAndConsumeAylaRateLimit;
   const transcribeAudio = deps.transcribeAudio ?? defaultTranscribeAudio;
+  const logUsage = deps.logUsage ?? ((line: string) => console.info(line));
 
   return async function handleAylaTranscribeRequest(request: Request): Promise<Response> {
     if (request.method !== "POST") {
@@ -164,6 +177,10 @@ export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
       if (msg === "unauthorized") return jsonResponse(401, { code: "unauthorized" });
       if (msg === "forbidden") return jsonResponse(403, { code: "forbidden" });
       return jsonResponse(500, { code: "server_error" });
+    }
+
+    if (isYouthRole(ctx.role) && !youthEnabledFn()) {
+      return jsonResponse(403, { code: "ayla_unavailable_for_role" });
     }
 
     const contentLengthHeader = Number(request.headers.get("content-length") ?? "0");
@@ -230,9 +247,10 @@ export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
     const fallbackModel = getFallbackModel();
 
     try {
-      let rawText: string;
+      let usedModel = primaryModel;
+      let rawOutput: AylaTranscribeResult;
       try {
-        rawText = await transcribeAudio({
+        rawOutput = await transcribeAudio({
           apiKey,
           model: primaryModel,
           mimeType: normalizedMime,
@@ -241,7 +259,8 @@ export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
         });
       } catch (err) {
         if (fallbackModel && fallbackModel !== primaryModel && isModelUnavailableError(err)) {
-          rawText = await transcribeAudio({
+          usedModel = fallbackModel;
+          rawOutput = await transcribeAudio({
             apiKey,
             model: fallbackModel,
             mimeType: normalizedMime,
@@ -251,6 +270,18 @@ export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
         } else {
           throw err;
         }
+      }
+
+      const rawText = typeof rawOutput === "string" ? rawOutput : rawOutput.text;
+      const usageMetadata = typeof rawOutput === "string" ? undefined : rawOutput.usageMetadata;
+      if (usageMetadata) {
+        logUsage(
+          formatAylaUsageLog({
+            model: usedModel,
+            role: ctx.role,
+            usageMetadata,
+          }),
+        );
       }
 
       const result = cleanTranscriptOutput(rawText);

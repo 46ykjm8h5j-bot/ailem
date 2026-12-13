@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, X, MapPin, AlertCircle, Lock } from "lucide-react";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
 import { Button } from "@/components/ailem/primitives";
@@ -16,10 +16,13 @@ export interface EditProfileProps {
   onSave: (patch: Partial<UserProfile>) => Promise<void>;
   onSaveAvatar: (input: AvatarInput) => Promise<void>;
   onRemoveAvatar: () => Promise<void>;
+  /** Hide the local-preview sync disclaimer when backed by real Firestore persistence. */
+  isPersistent?: boolean;
 }
 
 // Name regex accepting Azerbaijani, Russian, Turkish, and Latin characters
 const NAME_REGEX = /^[a-zA-ZçəğışöüÇƏĞIŞÖÜа-яА-ЯёЁ\s\-'.]+$/u;
+const PHONE_REGEX = /^[+0-9()\-\s]{3,30}$/;
 
 export function EditProfile({
   open,
@@ -28,6 +31,7 @@ export function EditProfile({
   onSave,
   onSaveAvatar,
   onRemoveAvatar,
+  isPersistent = false,
 }: EditProfileProps) {
   const { t } = useT();
 
@@ -43,7 +47,29 @@ export function EditProfile({
   const [unsavedGuardOpen, setUnsavedGuardOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (open) {
+      setDisplayName(profile.displayName);
+      setNickname(profile.nickname || "");
+      setAboutMe(profile.aboutMe || "");
+      setPhone(profile.phone || "");
+      setBirthday(profile.birthday || "");
+      setMapColor(profile.mapColor);
+      setAvatar(profile.avatar);
+      setSaveSuccess(false);
+      setSaveError(null);
+      setTouched({});
+    }
+  }, [open, profile.id]);
+
+  useEffect(() => {
+    if (open) {
+      setAvatar(profile.avatar);
+    }
+  }, [open, profile.avatar]);
 
   const isChild = profile.role === "child";
 
@@ -64,7 +90,14 @@ export function EditProfile({
   // About me validation
   const aboutMeError = aboutMe.length > 80 ? t("profile.error.aboutMeLength") : null;
 
-  const isValid = !nameError && !nicknameError && !aboutMeError;
+  // Phone validation (mirrors Firestore isValidPhone)
+  const trimmedPhone = phone.trim();
+  const phoneError =
+    trimmedPhone.length > 0 && !PHONE_REGEX.test(trimmedPhone)
+      ? t("profile.error.phoneInvalid")
+      : null;
+
+  const isValid = !nameError && !nicknameError && !aboutMeError && !phoneError;
 
   const isDirty =
     displayName !== profile.displayName ||
@@ -73,7 +106,7 @@ export function EditProfile({
     phone !== (profile.phone || "") ||
     birthday !== (profile.birthday || "") ||
     mapColor !== profile.mapColor ||
-    JSON.stringify(avatar) !== JSON.stringify(profile.avatar);
+    (!isPersistent && JSON.stringify(avatar) !== JSON.stringify(profile.avatar));
 
   const handleAttemptClose = () => {
     if (isDirty) {
@@ -89,6 +122,7 @@ export function EditProfile({
   };
 
   const handleSaveAvatar = async (input: AvatarInput) => {
+    setSaveError(null);
     await onSaveAvatar(input);
     if (input.kind === "photo") {
       setAvatar({
@@ -112,6 +146,7 @@ export function EditProfile({
   };
 
   const handleRemoveAvatar = async () => {
+    setSaveError(null);
     await onRemoveAvatar();
     setAvatar({
       kind: "initials",
@@ -124,13 +159,19 @@ export function EditProfile({
     if (!isValid || !isDirty || isSaving) return;
 
     setIsSaving(true);
+    setSaveError(null);
     try {
+      const nextNickname = nickname.trim();
+      const nextAboutMe = aboutMe.trim();
+      const nextPhone = phone.trim();
+      const nextBirthday = birthday.trim();
+
       await onSave({
         displayName: trimmedName,
-        nickname: nickname.trim() || undefined,
-        aboutMe: aboutMe.trim() || undefined,
-        phone: phone.trim() || undefined,
-        birthday: isChild ? profile.birthday : birthday || undefined,
+        nickname: nextNickname || (profile.nickname ? "" : undefined),
+        aboutMe: nextAboutMe || (profile.aboutMe ? "" : undefined),
+        phone: nextPhone || (profile.phone ? "" : undefined),
+        birthday: isChild ? profile.birthday : nextBirthday || (profile.birthday ? "" : undefined),
         mapColor,
         avatar,
       });
@@ -138,6 +179,8 @@ export function EditProfile({
       setTimeout(() => {
         onClose();
       }, 400);
+    } catch {
+      setSaveError(t("profile.error.saveFailed"));
     } finally {
       setIsSaving(false);
     }
@@ -171,6 +214,8 @@ export function EditProfile({
               name={displayName || profile.displayName}
               avatar={avatar}
               mapColor={mapColor}
+              familyId={profile.familyId}
+              memberId={profile.id}
               size={104}
               withEditBadge
               onEditClick={() => setAvatarEditorOpen(true)}
@@ -282,15 +327,34 @@ export function EditProfile({
               <input
                 id="edit-phone"
                 type="tel"
+                maxLength={30}
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                onBlur={() => setTouched((prev) => ({ ...prev, phone: true }))}
+                aria-invalid={Boolean(phoneError && touched.phone)}
                 placeholder="+994 50 123 45 67"
-                aria-describedby="phone-hint"
-                className="flex h-12 w-full rounded-2xl bg-surface px-4 text-sm font-semibold text-ink outline-none ring-1 ring-border focus:ring-2 focus:ring-forest"
+                aria-describedby={phoneError && touched.phone ? "phone-error" : "phone-hint"}
+                className={cn(
+                  "flex h-12 w-full rounded-2xl bg-surface px-4 text-sm font-semibold text-ink outline-none ring-1 focus:ring-2",
+                  phoneError && touched.phone
+                    ? "ring-destructive focus:ring-destructive"
+                    : "ring-border focus:ring-forest",
+                )}
               />
-              <p id="phone-hint" className="text-[11px] text-muted-foreground">
-                {t("profile.field.phoneHint")}
-              </p>
+              {phoneError && touched.phone ? (
+                <p
+                  id="phone-error"
+                  role="alert"
+                  className="mt-0.5 flex items-center gap-1 text-xs text-destructive"
+                >
+                  <AlertCircle className="size-3.5 shrink-0" />
+                  <span>{phoneError}</span>
+                </p>
+              ) : (
+                <p id="phone-hint" className="text-[11px] text-muted-foreground">
+                  {t("profile.field.phoneHint")}
+                </p>
+              )}
             </div>
 
             {/* Birthday */}
@@ -377,10 +441,22 @@ export function EditProfile({
             </div>
           </div>
 
-          {/* Sync disclaimer note */}
-          <p className="text-center text-[11px] text-muted-foreground">
-            {t("profile.saveOnceSync")}
-          </p>
+          {saveError && (
+            <p
+              role="alert"
+              className="flex items-center justify-center gap-1.5 text-xs font-semibold text-destructive"
+            >
+              <AlertCircle className="size-4 shrink-0" />
+              <span>{saveError}</span>
+            </p>
+          )}
+
+          {/* Sync disclaimer note (demo / preview only) */}
+          {!isPersistent && (
+            <p className="text-center text-[11px] text-muted-foreground">
+              {t("profile.saveOnceSync")}
+            </p>
+          )}
 
           {/* Save / Cancel buttons */}
           <div className="flex items-center gap-3">

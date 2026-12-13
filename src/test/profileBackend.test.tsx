@@ -442,6 +442,59 @@ describe("Stage 2: Photo pipeline, avatar cache, useMemberAvatar, and FirebasePr
     expect(getCachedMemberAvatar(familyId, memberId, expectedV1 + 1)).toBeNull();
   });
 
+  it("switching to sticker with a stale cache still deletes the avatar document", async () => {
+    const familyId = "fam-stale";
+    const memberId = "m-stale";
+    const userId = "uid-adult";
+    const existingPhotoVersion = 1_765_600_777;
+
+    // Seed Firestore with an active photo avatar AND populate the local cache,
+    // then construct a brand-new repo (simulating stale in-memory lastKnownAvatarKind === "initials")
+    mockDocs.set(`profiles/${userId}`, { id: userId, display_name: "Tural", language: "az" });
+    mockDocs.set(`families/${familyId}/members/${memberId}`, {
+      id: memberId,
+      family_id: familyId,
+      user_id: userId,
+      display_name: "Tural",
+      role: "adult",
+      status: "active",
+      avatar: { kind: "photo", color: "forest", photo_version: existingPhotoVersion },
+    });
+    mockDocs.set(`families/${familyId}/memberAvatars/${memberId}`, {
+      memberId,
+      dataUrl: VALID_JPEG,
+      width: 256,
+      version: existingPhotoVersion,
+    });
+    setCachedMemberAvatar(familyId, memberId, existingPhotoVersion, VALID_JPEG);
+
+    // Do NOT call getMyProfile() first so lastKnownAvatarKind remains stale ("initials")
+    const freshRepo = createFirebaseProfileRepository({ userId, familyId, memberId });
+    const updated = await freshRepo.setAvatar({
+      kind: "sticker",
+      sticker: "heart",
+      color: "mint",
+    });
+
+    expect(updated.avatar).toEqual({ kind: "sticker", sticker: "heart", color: "mint" });
+    expect(committedBatches[0]).toEqual([
+      {
+        op: "update",
+        path: `families/${familyId}/members/${memberId}`,
+        data: {
+          avatar: { kind: "sticker", sticker: "heart", color: "mint" },
+          updated_at: { __serverTimestamp: true },
+        },
+      },
+      {
+        op: "delete",
+        path: `families/${familyId}/memberAvatars/${memberId}`,
+      },
+    ]);
+    expect(mockDocs.has(`families/${familyId}/memberAvatars/${memberId}`)).toBe(false);
+    expect(getCachedMemberAvatar(familyId, memberId, existingPhotoVersion)).toBeNull();
+  });
+
   it("normalizes legacy sticker key 'medal' to 'well_done' and writes only allowed profile fields", async () => {
     expect(normalizeStickerKey("medal")).toBe("well_done");
     expect(normalizeStickerKey("unknown_key")).toBe("heart");
@@ -466,6 +519,10 @@ describe("Stage 2: Photo pipeline, avatar cache, useMemberAvatar, and FirebasePr
       kind: "sticker",
       sticker: "well_done",
       color: "mint",
+    });
+    expect(committedBatches[0]?.[1]).toEqual({
+      op: "delete",
+      path: `families/${familyId}/memberAvatars/${memberId}`,
     });
 
     await repo.updateMyProfile({

@@ -1,3 +1,4 @@
+import { Temporal } from "@js-temporal/polyfill";
 import type {
   EventCategory,
   EventRow,
@@ -12,12 +13,21 @@ import type {
   TaskStatus,
   TaskVisibility,
 } from "@/integrations/firebase/types";
-import { addDate, expandEvent, instantRange, todayInZone } from "@/features/organizer/time";
 import {
+  addDate,
+  expandEvent,
+  instantRange,
+  localFields,
+  todayInZone,
+} from "@/features/organizer/time";
+import {
+  AYLA_CONTEXT_DESC_MAX_CHARS,
   AYLA_CONTEXT_EVENT_DAYS,
+  AYLA_CONTEXT_LOC_MAX_CHARS,
   AYLA_CONTEXT_MAX_EVENTS,
   AYLA_CONTEXT_MAX_ITEMS,
   AYLA_CONTEXT_MAX_TASKS,
+  AYLA_CONTEXT_NOTES_MAX_CHARS,
   AYLA_FAMILY_DAILY_LIMIT,
   AYLA_USER_DAILY_LIMIT,
 } from "./config";
@@ -34,36 +44,30 @@ export interface AylaContextMember {
 }
 
 export interface AylaContextEvent {
-  id: string;
   title: string;
   date: string;
-  start: string;
-  end: string;
-  all_day: boolean;
-  category: EventCategory;
-  visibility: EventVisibility;
-  location_text: string;
-  description: string;
+  end_date?: string;
+  start_local?: string;
+  end_local?: string;
+  all_day?: true;
+  cat?: EventCategory;
+  loc?: string;
+  desc?: string;
 }
 
 export interface AylaContextTask {
-  id: string;
   title: string;
-  notes: string;
-  due_at: string | null;
-  visibility: TaskVisibility;
-  assigned_member_id: string | null;
-  assigned_to_name: string | null;
+  due_local?: string;
+  notes?: string;
+  assignee?: string;
 }
 
 export interface AylaContextGroceryItem {
-  id: string;
-  list_id: string;
-  list_name: string;
   name: string;
-  quantity: string;
-  note: string;
-  category: string;
+  qty?: string;
+  note?: string;
+  cat?: string;
+  list?: string;
 }
 
 export interface AylaContextGroceryList {
@@ -116,13 +120,53 @@ export function canUserReadTask(task: TaskRow, uid: string, memberId: string): b
   return false;
 }
 
+function normalizeZone(rawZone: string): string {
+  const candidate = rawZone?.trim() || "Asia/Baku";
+  try {
+    Temporal.Now.zonedDateTimeISO(candidate);
+    return candidate;
+  } catch {
+    return "UTC";
+  }
+}
+
+function trimTo(raw: string | null | undefined, maxChars: number): string | undefined {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxChars ? trimmed.slice(0, maxChars) : trimmed;
+}
+
+function formatDueLocal(dueAt: string | null | undefined, zone: string): string | undefined {
+  if (!dueAt) return undefined;
+  try {
+    const f = localFields(dueAt, zone);
+    return `${f.date} ${f.time}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function allDayEndDate(endIso: string, startDate: string): string | undefined {
+  try {
+    const endDate = Temporal.Instant.from(endIso)
+      .toZonedDateTimeISO("UTC")
+      .toPlainDate()
+      .toString();
+    return endDate > startDate ? endDate : undefined;
+  } catch {
+    const fallback = endIso.slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(fallback) && fallback > startDate ? fallback : undefined;
+  }
+}
+
 /**
- * Pure permission-filtered context builder (v1):
- * - Calendar events (next 14 days, strictly visibility-checked)
- * - Open tasks (strictly visibility-checked)
+ * Pure permission-filtered, compact, local-wall-clock context builder:
+ * - Calendar events (next 14 days, strictly visibility-checked, converted to local wall-clock times)
+ * - Open tasks (strictly visibility-checked, due_local in user's local timezone)
  * - Active grocery lists + open unchecked items
  * - Basic active family member names and roles
- * Never includes map locations, trip history, finance, or excluded/other-private items.
+ * Drops unused IDs, visibility, nulls, and empty fields; never includes raw UTC timestamps,
+ * map locations, trip history, finance, or excluded/other-private items.
  */
 export function buildFilteredContextPayload(raw: RawFamilyContextRecords): {
   members: AylaContextMember[];
@@ -131,22 +175,24 @@ export function buildFilteredContextPayload(raw: RawFamilyContextRecords): {
   groceryLists: AylaContextGroceryList[];
   groceryItems: AylaContextGroceryItem[];
 } {
+  const tz = normalizeZone(raw.timezone);
+
   const activeMembers = raw.members
     .filter((m) => m.status === "active")
     .map((m) => ({
       member_id: m.id,
-      display_name: m.display_name.slice(0, 80),
+      display_name: m.display_name.trim().slice(0, 80),
       role: m.role,
     }));
   const memberNameById = new Map(activeMembers.map((m) => [m.member_id, m.display_name]));
 
   const from = raw.todayIso;
   const to = addDate(from, AYLA_CONTEXT_EVENT_DAYS);
-  const windowRange = instantRange(from, to, raw.timezone);
+  const windowRange = instantRange(from, to, tz);
   const fromMs = Date.parse(windowRange.from);
   const toMs = Date.parse(windowRange.to);
 
-  const expandedEvents: AylaContextEvent[] = [];
+  const expandedEntries: Array<{ sortMs: number; event: AylaContextEvent }> = [];
   for (const ev of raw.events) {
     if (!canUserReadEvent(ev, raw.uid, raw.memberId)) continue;
     const sMs = Date.parse(ev.starts_at);
@@ -159,19 +205,42 @@ export function buildFilteredContextPayload(raw: RawFamilyContextRecords): {
     }
 
     try {
-      const occurrences = expandEvent(ev, from, to, raw.timezone, ev.skipped_dates);
+      const occurrences = expandEvent(ev, from, to, tz, ev.skipped_dates);
+      const loc = trimTo(ev.location_text, AYLA_CONTEXT_LOC_MAX_CHARS);
+      const desc = trimTo(ev.description, AYLA_CONTEXT_DESC_MAX_CHARS);
+      const cat = ev.category && ev.category !== "other" ? ev.category : undefined;
+      const title = ev.title.trim().slice(0, 140);
+
       for (const occ of occurrences) {
-        expandedEvents.push({
-          id: ev.id,
-          title: ev.title.slice(0, 140),
-          date: occ.date,
-          start: occ.start,
-          end: occ.end,
-          all_day: ev.all_day,
-          category: ev.category,
-          visibility: ev.visibility,
-          location_text: ev.location_text.slice(0, 140),
-          description: ev.description.slice(0, 400),
+        let ctxEvent: AylaContextEvent;
+        if (ev.all_day) {
+          const endDate = allDayEndDate(occ.end, occ.date);
+          ctxEvent = {
+            title,
+            date: occ.date,
+            ...(endDate ? { end_date: endDate } : {}),
+            all_day: true,
+            ...(cat ? { cat } : {}),
+            ...(loc ? { loc } : {}),
+            ...(desc ? { desc } : {}),
+          };
+        } else {
+          const startLocal = localFields(occ.start, tz);
+          const endLocal = localFields(occ.end, tz);
+          ctxEvent = {
+            title,
+            date: startLocal.date,
+            ...(endLocal.date !== startLocal.date ? { end_date: endLocal.date } : {}),
+            start_local: startLocal.time,
+            end_local: endLocal.time,
+            ...(cat ? { cat } : {}),
+            ...(loc ? { loc } : {}),
+            ...(desc ? { desc } : {}),
+          };
+        }
+        expandedEntries.push({
+          sortMs: Date.parse(occ.start),
+          event: ctxEvent,
         });
       }
     } catch {
@@ -179,9 +248,7 @@ export function buildFilteredContextPayload(raw: RawFamilyContextRecords): {
     }
   }
 
-  expandedEvents.sort(
-    (a, b) => Date.parse(a.start) - Date.parse(b.start) || a.title.localeCompare(b.title),
-  );
+  expandedEntries.sort((a, b) => a.sortMs - b.sortMs || a.event.title.localeCompare(b.event.title));
 
   const visibleTasks: AylaContextTask[] = raw.tasks
     .filter((t) => t.status === "open" && canUserReadTask(t, raw.uid, raw.memberId))
@@ -192,47 +259,70 @@ export function buildFilteredContextPayload(raw: RawFamilyContextRecords): {
       return b.created_at.localeCompare(a.created_at);
     })
     .slice(0, AYLA_CONTEXT_MAX_TASKS)
-    .map((t) => ({
-      id: t.id,
-      title: t.title.slice(0, 140),
-      notes: t.notes.slice(0, 400),
-      due_at: t.due_at,
-      visibility: t.visibility,
-      assigned_member_id: t.assigned_member_id,
-      assigned_to_name: t.assigned_member_id
-        ? (memberNameById.get(t.assigned_member_id) ?? null)
-        : null,
-    }));
+    .map((t) => {
+      const dueLocal = formatDueLocal(t.due_at, tz);
+      const notes = trimTo(t.notes, AYLA_CONTEXT_NOTES_MAX_CHARS);
+      const assignee = t.assigned_member_id
+        ? trimTo(memberNameById.get(t.assigned_member_id), 80)
+        : undefined;
+      return {
+        title: t.title.trim().slice(0, 140),
+        ...(dueLocal ? { due_local: dueLocal } : {}),
+        ...(notes ? { notes } : {}),
+        ...(assignee ? { assignee } : {}),
+      };
+    });
 
   const activeLists = raw.lists
     .filter((l) => !l.archived_at)
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
   const listById = new Map(activeLists.map((l) => [l.id, l]));
+  const includeListName = activeLists.length > 1;
 
   const openItems: AylaContextGroceryItem[] = raw.items
     .filter((item) => !item.is_checked && listById.has(item.list_id))
     .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name))
     .slice(0, AYLA_CONTEXT_MAX_ITEMS)
-    .map((item) => ({
-      id: item.id,
-      list_id: item.list_id,
-      list_name: listById.get(item.list_id)?.name ?? "",
-      name: item.name.slice(0, 120),
-      quantity: item.quantity.slice(0, 60),
-      note: item.note.slice(0, 200),
-      category: item.category.slice(0, 60),
-    }));
+    .map((item) => {
+      const qty = trimTo(item.quantity, 60);
+      const note = trimTo(item.note, AYLA_CONTEXT_NOTES_MAX_CHARS);
+      const cat = trimTo(item.category, 60);
+      const listName = includeListName ? trimTo(listById.get(item.list_id)?.name, 80) : undefined;
+      return {
+        name: item.name.trim().slice(0, 120),
+        ...(qty ? { qty } : {}),
+        ...(note ? { note } : {}),
+        ...(cat ? { cat } : {}),
+        ...(listName ? { list: listName } : {}),
+      };
+    });
 
   return {
     members: activeMembers,
-    events: expandedEvents.slice(0, AYLA_CONTEXT_MAX_EVENTS),
+    events: expandedEntries.slice(0, AYLA_CONTEXT_MAX_EVENTS).map((entry) => entry.event),
     tasks: visibleTasks,
     groceryLists: activeLists.map((l) => ({
       id: l.id,
-      name: l.name.slice(0, 80),
+      name: l.name.trim().slice(0, 80),
       kind: l.kind,
     })),
     groceryItems: openItems,
+  };
+}
+
+export function buildCompactContextSnapshot(
+  ctx: Pick<AylaUserContext, "members" | "events" | "tasks" | "groceryLists" | "groceryItems">,
+) {
+  return {
+    members: ctx.members.map((m) => ({
+      id: m.member_id,
+      name: m.display_name,
+      role: m.role,
+    })),
+    events: ctx.events,
+    tasks: ctx.tasks,
+    lists: ctx.groceryLists,
+    items: ctx.groceryItems,
   };
 }
 
@@ -424,10 +514,11 @@ export async function loadPermittedAylaContext(params: {
   const role = asRole(memberIdx.data["role"]);
   if (!memberId) throw new Error("forbidden");
 
-  const timezone =
+  const timezone = normalizeZone(
     typeof profileDoc.data["timezone"] === "string" && profileDoc.data["timezone"]
       ? profileDoc.data["timezone"]
-      : "Asia/Baku";
+      : "Asia/Baku",
+  );
   const todayIso = todayInZone(timezone);
   const language = asLanguage(profileDoc.data["language"], params.languageOverride);
   const displayName =

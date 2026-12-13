@@ -17,8 +17,11 @@ import {
   clearHomeDeviceMemoryForTests,
   formatInCountdown,
   formatTime24,
+  getContextualAylaSuggestions,
   getDoneKey,
+  getTodayHeaderStatus,
   readPrunedDoneMap,
+  resolveGreetingName,
   setEventDone,
 } from "@/features/organizer/homeEvents";
 import type { Occurrence } from "@/features/organizer/time";
@@ -110,7 +113,7 @@ vi.mock("@/features/money/AdultMoneyScreen", () => ({
   ),
 }));
 
-import { RealHome } from "@/features/organizer/Home";
+import { AYLA_ENABLED_FOR_YOUTH, MOMENTS_ENABLED, RealHome } from "@/features/organizer/Home";
 
 function makeAccount({
   role = "owner",
@@ -400,6 +403,67 @@ describe("homeEvents pure logic & persistence", () => {
     expect(formatInCountdown(130 * 60_000, (k) => en[k])).toBe("in 2 h 10 min");
     expect(groups.upcoming.map((o) => o.event.id)).toEqual(["evt-fut"]);
   });
+
+  it("resolves nickname over first name, computes Today remaining vs All done (excluding earlier), and picks max 2 Ayla chips", () => {
+    expect(resolveGreetingName("Kamran Əliyev", null)).toBe("Kamran");
+    expect(resolveGreetingName("Kamran Əliyev", "  Kami  ")).toBe("Kami");
+    expect(resolveGreetingName("   ", "")).toBe("");
+
+    const remainingStatus = getTodayHeaderStatus({
+      allDay: [],
+      now: [makeOccurrence(makeLoadedEvent({ id: "n" }), "2026-05-15")],
+      next: null,
+      later: [makeOccurrence(makeLoadedEvent({ id: "l" }), "2026-05-15")],
+      earlier: [
+        makeOccurrence(makeLoadedEvent({ id: "e1" }), "2026-05-15"),
+        makeOccurrence(makeLoadedEvent({ id: "e2" }), "2026-05-15"),
+      ],
+      upcoming: [],
+      hasAnyToday: true,
+    });
+    expect(remainingStatus).toEqual({ kind: "count", remainingCount: 2 });
+
+    const allDoneStatus = getTodayHeaderStatus({
+      allDay: [],
+      now: [],
+      next: null,
+      later: [],
+      earlier: [makeOccurrence(makeLoadedEvent({ id: "e1" }), "2026-05-15")],
+      upcoming: [],
+      hasAnyToday: true,
+    });
+    expect(allDoneStatus).toEqual({ kind: "all_done", remainingCount: 0 });
+
+    const emptyStatus = getTodayHeaderStatus({
+      allDay: [],
+      now: [],
+      next: null,
+      later: [],
+      earlier: [],
+      upcoming: [],
+      hasAnyToday: false,
+    });
+    expect(emptyStatus).toEqual({ kind: "empty", remainingCount: 0 });
+
+    // Evening after 17:00 + empty groceries -> max 2 chips with Plan tomorrow & Add to groceries
+    const eveningChips = getContextualAylaSuggestions({
+      isYouth: false,
+      hour: 18,
+      groceriesLoadedAndEmpty: true,
+      openTasksCount: 2,
+    });
+    expect(eveningChips).toHaveLength(2);
+    expect(eveningChips.map((c) => c.id)).toEqual(["plan_tomorrow", "add_groceries"]);
+
+    // Youth evening -> max 2 chips
+    const youthChips = getContextualAylaSuggestions({
+      isYouth: true,
+      hour: 19,
+      groceriesLoadedAndEmpty: false,
+      openTasksCount: 0,
+    });
+    expect(youthChips).toHaveLength(2);
+  });
 });
 
 describe("RealHome cleanup & interaction suite", () => {
@@ -557,26 +621,37 @@ describe("RealHome cleanup & interaction suite", () => {
     document.querySelectorAll("[data-sheet-exit]").forEach((el) => el.remove());
   });
 
-  it("renders time-aware sections (All day, Now, Next in X min, Later, collapsed Earlier w/ Passed), 24h times, and updates countdown on 60s tick", async () => {
+  it("renders Hero Now ('now until HH:MM') and Hero Next when Now is absent, hides Coming up, and keeps Earlier today strictly at the end", async () => {
     renderWithProviders(
       <RealHome account={makeAccount({ role: "owner" })} onCalendar={vi.fn()} onGoToAi={vi.fn()} />,
     );
 
-    expect(await screen.findByTestId("timeline-all-day")).toBeTruthy();
+    expect(await screen.findByTestId("timeline-now")).toBeTruthy();
     expect(screen.getByTestId("timeline-now").textContent).toContain("Dentist Visit");
     expect(screen.getByTestId("timeline-now").textContent).toContain("09:30–10:30");
+    expect(screen.getByTestId("timeline-now").textContent).toContain(
+      en["real.home.timeline.nowUntil"].replace("{time}", "10:30"),
+    );
 
-    expect(screen.getByTestId("timeline-next").textContent).toContain("Team Lunch");
-    expect(screen.getByTestId("timeline-next").textContent).toContain("in 40 min");
-    expect(screen.getByTestId("timeline-next").textContent).toContain("10:40");
+    // Next becomes part of remaining rows (All day + Now + Next + Later = 4 remaining, NOT counting earlier)
+    expect(screen.getByTestId("home-timeline-count").textContent).toContain(
+      en["real.home.remainingCount"].replace("{n}", "4"),
+    );
+    expect(screen.queryByText(en["home.calendar"])).toBeNull();
 
+    expect(screen.getByTestId("timeline-all-day")).toBeTruthy();
+    expect(screen.getByTestId("timeline-later").textContent).toContain("Team Lunch");
     expect(screen.getByTestId("timeline-later").textContent).toContain("Guitar Lesson");
-    expect(screen.getByTestId("timeline-later").textContent).toContain("14:00");
 
-    // Earlier today collapsed by default -> Morning Dropoff not rendered until expanded
+    // Earlier today collapsed by default and placed strictly after later rows
     const toggle = screen.getByTestId("earlier-today-toggle");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("Morning Dropoff")).toBeNull();
+    const laterEl = screen.getByTestId("timeline-later");
+    const earlierEl = screen.getByTestId("timeline-earlier");
+    expect(
+      laterEl.compareDocumentPosition(earlierEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -584,8 +659,19 @@ describe("RealHome cleanup & interaction suite", () => {
     expect(screen.getByTestId("event-passed-badge-evt-earlier:2026-05-15").textContent).toBe(
       en["real.home.timeline.passed"],
     );
+  });
 
-    // Advance clock by 1 minute -> Next countdown updates live without breaking anything
+  it("renders Hero Next with live countdown when no event is happening now, updating on 60s tick", async () => {
+    mockOrganizerData.events = mockOrganizerData.events.filter((e) => e.id !== "evt-now");
+    renderWithProviders(
+      <RealHome account={makeAccount({ role: "owner" })} onCalendar={vi.fn()} onGoToAi={vi.fn()} />,
+    );
+
+    const heroNext = await screen.findByTestId("timeline-next");
+    expect(heroNext.textContent).toContain("Team Lunch");
+    expect(heroNext.textContent).toContain("in 40 min");
+    expect(heroNext.textContent).toContain("10:40");
+
     await act(async () => {
       vi.advanceTimersByTime(60_000);
     });
@@ -680,7 +766,7 @@ describe("RealHome cleanup & interaction suite", () => {
     expect(await screen.findByRole("dialog", { name: en["m2.edit"] })).toBeTruthy();
   });
 
-  it("prevents non-editors (child and adult on another's family event) from seeing '...' or holding to edit and renders decluttered Youth Home", async () => {
+  it("prevents non-editors (child and adult on another's family event) from seeing '...' or holding to edit and renders Youth Home with Ayla strip + ChildMoneyHomeCard", async () => {
     mockOrganizerData.events = mockOrganizerData.events.map((evt) =>
       evt.id === "evt-now"
         ? {
@@ -706,6 +792,9 @@ describe("RealHome cleanup & interaction suite", () => {
     expect(screen.getByTestId("real-youth-home")).toBeTruthy();
     expect(screen.queryByRole("tab", { name: en["seg.ourFamily"] })).toBeNull();
     expect(screen.getByTestId("child-money-home-card")).toBeTruthy();
+    if (AYLA_ENABLED_FOR_YOUTH) {
+      expect(screen.getByTestId("home-ayla-strip")).toBeTruthy();
+    }
     expect(screen.getByTestId("home-floating-add-btn")).toBeTruthy();
     expect(screen.queryByTestId("home-hold-edit-hint")).toBeNull();
     expect(screen.queryByTestId("event-settings-btn-evt-now:2026-05-15")).toBeNull();
@@ -749,24 +838,40 @@ describe("RealHome cleanup & interaction suite", () => {
     expect(screen.queryByRole("dialog", { name: en["m2.edit"] })).toBeNull();
   });
 
-  it("shows decluttered sections (max 3 tasks/groceries, family chip, 1 non-wrapping Ayla chip, compact Moments) and floating + w/ Ask Ayla", async () => {
+  it("enforces single-line nickname/first-name truncation, Ayla strip + max 2 chips pre-fill, hidden Moments, max 3 tasks/groceries, and hides 52px FAB when a sheet opens", async () => {
+    expect(MOMENTS_ENABLED).toBe(false);
     const onGoToAi = vi.fn();
+    const longAccount = makeAccount({
+      role: "owner",
+      displayName: "VeryLongFirstNameWithoutAnySpacesExceedingFortyCharacters Surname",
+    });
+
     renderWithProviders(
-      <RealHome
-        account={makeAccount({ role: "owner" })}
-        onCalendar={vi.fn()}
-        onGoToAi={onGoToAi}
-      />,
+      <RealHome account={longAccount} onCalendar={vi.fn()} onGoToAi={onGoToAi} />,
     );
 
-    expect(await screen.findByTestId("home-family-chip")).toBeTruthy();
-    const aylaChip = screen.getByTestId("home-ayla-suggestion");
-    expect(aylaChip.className).toContain("whitespace-nowrap");
-    expect(screen.getAllByTestId(/home-ayla-suggestion/)).toHaveLength(1);
+    // Single-line truncate on first name & family name
+    const nameEl = await screen.findByTestId("home-greeting-name");
+    expect(nameEl.textContent).toBe("VeryLongFirstNameWithoutAnySpacesExceedingFortyCharacters");
+    expect(nameEl.className).toContain("truncate");
+    expect(screen.getByTestId("home-family-chip").className).toContain("truncate");
 
-    // Compact moments card
-    expect(screen.getByTestId("real-moments-section")).toBeTruthy();
-    expect(screen.queryByText(en["real.moments.comingSoonBody"])).toBeNull();
+    // Moments hidden on Home
+    expect(screen.queryByTestId("real-moments-section")).toBeNull();
+
+    // Ayla 56px strip + max 2 non-wrapping chips
+    const aylaStrip = screen.getByTestId("home-ayla-strip");
+    expect(aylaStrip.className).toContain("h-14");
+    fireEvent.click(aylaStrip);
+    expect(onGoToAi).toHaveBeenCalledWith();
+
+    const chipsRow = screen.getByTestId("home-ayla-chips-row");
+    const chipButtons = chipsRow.querySelectorAll("button");
+    expect(chipButtons.length).toBeGreaterThanOrEqual(1);
+    expect(chipButtons.length).toBeLessThanOrEqual(2);
+    expect(chipButtons[0]!.className).toContain("whitespace-nowrap");
+    fireEvent.click(chipButtons[0]!);
+    expect(onGoToAi).toHaveBeenLastCalledWith(expect.any(String));
 
     // Tasks capped at 3
     expect(screen.getByText("Task One")).toBeTruthy();
@@ -782,30 +887,67 @@ describe("RealHome cleanup & interaction suite", () => {
     expect(screen.getByText("Apples")).toBeTruthy();
     expect(screen.queryByText("Hidden Coffee")).toBeNull();
 
-    // Only ONE floating "+" button, opens QuickAdd with Ask Ayla
+    // Scroll container keeps >=96px bottom padding (pb-28)
+    expect(screen.getByTestId("real-adult-home").className).toContain("pb-28");
+
+    // 52px floating "+" button hides when QuickAdd opens
     const fab = screen.getByTestId("home-floating-add-btn");
-    expect(fab.className).toContain("size-14");
+    expect(fab.className).toContain("size-[52px]");
     fireEvent.click(fab);
+    expect(screen.queryByTestId("home-floating-add-btn")).toBeNull();
+
     const askAylaBtn = await screen.findByTestId("quick-add-ask-ayla");
     fireEvent.click(askAylaBtn);
-    expect(onGoToAi).toHaveBeenCalledOnce();
+    expect(onGoToAi).toHaveBeenCalledTimes(3);
   });
 
-  it("renders sticker empty states with add buttons when events, tasks, and groceries are empty", async () => {
-    mockOrganizerData.events = [];
+  it("renders calm time-of-day Hero empty card, All done status when only earlier events exist, and 1-row 48px empty states for Tasks and Groceries", async () => {
+    // Only an earlier event exists -> "All done", Hero empty card shown, and Earlier today collapsed at end
+    mockOrganizerData.events = [
+      makeLoadedEvent({
+        id: "evt-earlier",
+        title: "Morning Dropoff",
+        starts_at: "2026-05-15T04:00:00.000Z", // 08:00
+        ends_at: "2026-05-15T05:00:00.000Z", // 09:00
+      }),
+    ];
     mockOrganizerData.tasks = [];
     mockOrganizerData.items = [];
 
     renderWithProviders(<RealHome account={makeAccount({ role: "owner" })} onCalendar={vi.fn()} />);
 
     expect(await screen.findByTestId("home-timeline-empty")).toBeTruthy();
+    expect(screen.getByTestId("home-timeline-count").textContent).toContain(
+      en["real.home.allDone"],
+    );
+    expect(screen.getByText(en["real.home.emptyEvents.morning"])).toBeTruthy();
     expect(screen.getByTestId("home-empty-add-event")).toBeTruthy();
-    expect(screen.getByTestId("home-tasks-empty")).toBeTruthy();
-    expect(screen.getByTestId("home-empty-add-task")).toBeTruthy();
+    expect(screen.getByTestId("timeline-earlier")).toBeTruthy();
 
+    // Hero empty card precedes Earlier today
+    expect(
+      screen
+        .getByTestId("home-timeline-empty")
+        .compareDocumentPosition(screen.getByTestId("timeline-earlier")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // 48px 1-row Tasks empty card
+    const tasksEmpty = screen.getByTestId("home-tasks-empty");
+    expect(tasksEmpty.className).toContain("min-h-12");
+    expect(tasksEmpty.textContent).toContain(en["real.home.emptyTasksShort"]);
+    expect(screen.getByTestId("home-empty-add-task").textContent).toContain(
+      en["real.home.addShort"],
+    );
+
+    // 48px 1-row Groceries empty card
     fireEvent.click(screen.getByRole("tab", { name: en["seg.ourFamily"] }));
-    expect(await screen.findByTestId("home-groceries-empty")).toBeTruthy();
-    expect(screen.getByTestId("home-empty-add-grocery")).toBeTruthy();
+    const grocEmpty = await screen.findByTestId("home-groceries-empty");
+    expect(grocEmpty.className).toContain("min-h-12");
+    expect(grocEmpty.textContent).toContain(en["real.home.emptyGroceriesShort"]);
+    expect(screen.getByTestId("home-empty-add-grocery").textContent).toContain(
+      en["real.home.addShort"],
+    );
   });
 
   it("respects prefers-reduced-motion (no vibrate, no scale/pop-in classes)", async () => {
@@ -857,8 +999,9 @@ describe("RealHome cleanup & interaction suite", () => {
         lang,
       );
       expect(await screen.findByTestId("timeline-now")).toBeTruthy();
-      expect(screen.getByText(dicts[lang]["real.home.timeline.now"])).toBeTruthy();
+      expect(screen.getByText(dicts[lang]["real.home.aylaPlaceholder"])).toBeTruthy();
       expect(screen.getByText(dicts[lang]["real.home.holdEditHint"])).toBeTruthy();
+      expect(screen.getByText(dicts[lang]["cal.today"])).toBeTruthy();
       view.unmount();
     }
   });

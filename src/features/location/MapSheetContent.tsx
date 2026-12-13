@@ -97,22 +97,40 @@ export function MemberAvatarBadge({
           ? "border-2 border-muted-foreground/55"
           : "border border-transparent";
 
+  const customBorderColor =
+    state === "live" && member.mapColorRing ? member.mapColorRing : undefined;
+  const customBg =
+    member.avatarKind === "sticker" || !member.avatarUrl
+      ? (member.mapColorDiscBg ?? undefined)
+      : undefined;
+  const customColor = !member.avatarUrl ? (member.mapColorText ?? undefined) : undefined;
+
   return (
     <span
       className={cn(
-        "relative inline-flex shrink-0 items-center justify-center rounded-full bg-mint text-forest font-bold select-none",
+        "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-mint text-forest font-bold select-none",
         ringClass,
         isMutedState(state) && "opacity-75",
         isMe && "ring-2 ring-accent ring-offset-2 ring-offset-card",
       )}
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.34) }}
+      style={{
+        width: size,
+        height: size,
+        fontSize: Math.round(size * 0.34),
+        ...(customBorderColor ? { borderColor: customBorderColor } : {}),
+        ...(customBg ? { backgroundColor: customBg } : {}),
+        ...(customColor ? { color: customColor } : {}),
+      }}
     >
       {member.avatarUrl ? (
         <img
           src={member.avatarUrl}
           alt=""
           referrerPolicy="no-referrer"
-          className="size-full rounded-full object-cover"
+          className={cn(
+            "size-full rounded-full",
+            member.avatarKind === "sticker" ? "object-contain p-1" : "object-cover",
+          )}
         />
       ) : (
         initialsFromName(member.name)

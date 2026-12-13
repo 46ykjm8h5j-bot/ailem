@@ -13,10 +13,12 @@ import {
   X,
 } from "lucide-react";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
-import { Avatar, IconButton } from "@/components/ailem/primitives";
+import { IconButton } from "@/components/ailem/primitives";
 import { Sticker } from "@/features/stickers/Sticker";
-import { initials } from "@/features/account/rules";
 import type { AccountData } from "@/features/account/functions";
+import { resolveMemberAvatarProps } from "@/features/profile/firebaseRepository";
+import { MemberAvatar } from "@/features/profile/MemberAvatar";
+import type { MapColor } from "@/features/profile/types";
 import type { SafetyAlert, SavedPlaceGeo } from "@/features/safety/types";
 import type { PingRow } from "@/integrations/firebase/types";
 import { useT } from "@/i18n";
@@ -32,7 +34,7 @@ const DAY_LABEL_KEYS: Record<DayBucket, keyof Dict> = {
   earlier: "inb.day.earlier",
 };
 
-const MEMBER_TONES = ["mint", "blue", "peach", "sage"] as const;
+const MEMBER_COLORS: readonly MapColor[] = ["mint", "sky", "coral", "amber", "forest", "rose"];
 
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(() =>
@@ -68,6 +70,7 @@ function resolveDayBucket(iso: string | null | undefined): DayBucket {
 export interface RealInboxSheetProps {
   open: boolean;
   onClose: () => void;
+  familyId?: string;
   alerts: readonly SafetyAlert[];
   members: readonly AccountData["members"][number][];
   places: readonly SavedPlaceGeo[];
@@ -84,6 +87,7 @@ export interface RealInboxSheetProps {
 export function RealInboxSheet({
   open,
   onClose,
+  familyId,
   alerts,
   members,
   places,
@@ -100,10 +104,10 @@ export function RealInboxSheet({
 
   const activeMembers = useMemo(() => members.filter((m) => m.status === "active"), [members]);
 
-  const toneByMemberId = useMemo(() => {
-    const map: Record<string, (typeof MEMBER_TONES)[number]> = {};
+  const colorByMemberId = useMemo(() => {
+    const map: Record<string, MapColor> = {};
     activeMembers.forEach((m, idx) => {
-      map[m.id] = MEMBER_TONES[idx % MEMBER_TONES.length]!;
+      map[m.id] = MEMBER_COLORS[idx % MEMBER_COLORS.length]!;
     });
     return map;
   }, [activeMembers]);
@@ -328,6 +332,11 @@ export function RealInboxSheet({
             </button>
             {activeMembers.map((m) => {
               const active = memberFilter === m.id;
+              const avatarProps = resolveMemberAvatarProps(
+                m,
+                colorByMemberId[m.id] ?? "mint",
+                familyId,
+              );
               return (
                 <button
                   key={m.id}
@@ -339,10 +348,14 @@ export function RealInboxSheet({
                     active ? "bg-forest text-white shadow-soft" : "bg-white text-ink shadow-soft",
                   )}
                 >
-                  <Avatar
-                    initials={initials(m.display_name)}
+                  <MemberAvatar
+                    name={avatarProps.name}
+                    avatar={avatarProps.avatar}
+                    mapColor={avatarProps.mapColor}
+                    familyId={avatarProps.familyId}
+                    memberId={avatarProps.memberId}
                     size={24}
-                    tone={toneByMemberId[m.id] ?? "mint"}
+                    showRing={false}
                   />
                   <span>{m.display_name}</span>
                 </button>

@@ -265,6 +265,321 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // -------------------------------------------------------------------------
+    // Family Messaging Helpers & Schema Validators
+    // -------------------------------------------------------------------------
+    function threadDocPath(familyId, threadId) {
+      return /databases/$(database)/documents/families/$(familyId)/threads/$(threadId);
+    }
+
+    function messageDocPath(familyId, threadId, messageId) {
+      return /databases/$(database)/documents/families/$(familyId)/threads/$(threadId)/messages/$(messageId);
+    }
+
+    function messageRateLimitPath(familyId, memberId) {
+      return /databases/$(database)/documents/families/$(familyId)/messageRateLimits/$(memberId);
+    }
+
+    function isValidThreadId(id) {
+      return id is string
+        && (
+          id == 'family'
+          || (
+            id.size() >= 6
+            && id.size() <= 260
+            && id.matches('^dm_[a-zA-Z0-9_\\-]+_[a-zA-Z0-9_\\-]+$')
+          )
+        );
+    }
+
+    function isValidThreadPrefId(id) {
+      return id is string
+        && id.size() >= 8
+        && id.size() <= 390
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidReactionKey(val) {
+      return val in ['heart', 'hug', 'thank_you', 'well_done', 'celebrate', 'boo'];
+    }
+
+    function isActiveFamilyMemberDoc(familyId, memberId) {
+      return isValidId(memberId)
+        && exists(memberDocPath(familyId, memberId))
+        && get(memberDocPath(familyId, memberId)).data.status == 'active';
+    }
+
+    function canDirectMessageRoles(fromRole, toRole) {
+      return (fromRole in ['owner', 'adult', 'teen'])
+        || (fromRole == 'child' && (toRole in ['owner', 'adult']));
+    }
+
+    function canDirectMessage(familyId, fromMemberId, toMemberId) {
+      return fromMemberId != toMemberId
+        && isActiveFamilyMemberDoc(familyId, fromMemberId)
+        && isActiveFamilyMemberDoc(familyId, toMemberId)
+        && canDirectMessageRoles(
+          get(memberDocPath(familyId, fromMemberId)).data.role,
+          get(memberDocPath(familyId, toMemberId)).data.role
+        );
+    }
+
+    function otherDirectMemberId(memberIds, me) {
+      return memberIds[0] == me ? memberIds[1] : memberIds[0];
+    }
+
+    function isThreadDataParticipant(familyId, threadData) {
+      return threadData.type == 'family'
+        || (
+          threadData.type == 'direct'
+          && ('member_ids' in threadData)
+          && threadData.member_ids is list
+          && myMemberId(familyId) in threadData.member_ids
+        );
+    }
+
+    function isThreadParticipant(familyId, threadId) {
+      return exists(threadDocPath(familyId, threadId))
+        && isThreadDataParticipant(familyId, get(threadDocPath(familyId, threadId)).data);
+    }
+
+    function isOwnNullThreadId(familyId, threadId) {
+      let me = myMemberId(familyId);
+      return threadId == 'family'
+        || (
+          threadId.size() > me.size() + 4
+          && (
+            threadId[0:me.size() + 4] == ('dm_' + me + '_')
+            || threadId[threadId.size() - me.size() - 1:threadId.size()] == ('_' + me)
+          )
+        );
+    }
+
+    function isValidLastMessage(lm) {
+      return lm is map
+        && lm.keys().hasAll(['id', 'sender_id', 'kind', 'preview', 'at'])
+        && lm.keys().hasOnly(['id', 'sender_id', 'kind', 'preview', 'at'])
+        && isValidId(lm.id)
+        && isValidId(lm.sender_id)
+        && (lm.kind in ['text', 'sticker'])
+        && lm.preview is string
+        && lm.preview.size() <= 80
+        && lm.at is timestamp;
+    }
+
+    function isValidThread(data, familyId, threadId) {
+      return isValidThreadId(threadId)
+        && data.keys().hasAll(['id', 'family_id', 'type', 'last_message', 'created_at', 'updated_at'])
+        && data.id == threadId
+        && data.family_id == familyId
+        && (data.last_message == null || isValidLastMessage(data.last_message))
+        && data.created_at is timestamp
+        && data.updated_at is timestamp
+        && (
+          (
+            data.type == 'family'
+            && threadId == 'family'
+            && data.keys().hasOnly(['id', 'family_id', 'type', 'last_message', 'created_at', 'updated_at'])
+          )
+          || (
+            data.type == 'direct'
+            && data.keys().hasAll(['member_ids'])
+            && data.keys().hasOnly(['id', 'family_id', 'type', 'member_ids', 'last_message', 'created_at', 'updated_at'])
+            && data.member_ids is list
+            && data.member_ids.size() == 2
+            && isValidId(data.member_ids[0])
+            && isValidId(data.member_ids[1])
+            && data.member_ids[0] < data.member_ids[1]
+            && threadId == ('dm_' + data.member_ids[0] + '_' + data.member_ids[1])
+          )
+        );
+    }
+
+    function checkThreadNewMessageAfter(msgAfter, lm, me) {
+      return msgAfter.sender_id == me
+        && msgAfter.created_at == request.time
+        && msgAfter.kind == lm.kind
+        && msgAfter.deleted == false;
+    }
+
+    function isThreadCoupledWithNewMessage(familyId, threadId, lm) {
+      let me = myMemberId(familyId);
+      return lm != null
+        && lm.sender_id == me
+        && lm.at == request.time
+        && existsAfter(messageDocPath(familyId, threadId, lm.id))
+        && checkThreadNewMessageAfter(
+          getAfter(messageDocPath(familyId, threadId, lm.id)).data,
+          lm,
+          me
+        );
+    }
+
+    function isValidMessageReplyTo(replyTo) {
+      return replyTo is map
+        && replyTo.keys().hasAll(['id', 'sender_id', 'preview'])
+        && replyTo.keys().hasOnly(['id', 'sender_id', 'preview'])
+        && isValidId(replyTo.id)
+        && isValidId(replyTo.sender_id)
+        && replyTo.preview is string
+        && replyTo.preview.size() <= 80;
+    }
+
+    function isValidThreadMessage(data, threadId, messageId) {
+      return data.keys().hasAll(['id', 'thread_id', 'sender_id', 'kind', 'text', 'reactions', 'deleted', 'created_at'])
+        && data.keys().hasOnly(['id', 'thread_id', 'sender_id', 'kind', 'text', 'sticker', 'reply_to', 'reactions', 'deleted', 'deleted_at', 'deleted_by', 'created_at'])
+        && data.id == messageId
+        && data.thread_id == threadId
+        && isValidId(data.sender_id)
+        && (data.kind in ['text', 'sticker'])
+        && data.text is string
+        && (data.get('reply_to', null) == null || isValidMessageReplyTo(data.reply_to))
+        && data.reactions is map
+        && data.reactions.size() <= 50
+        && data.deleted is bool
+        && data.created_at is timestamp
+        && (
+          (
+            data.deleted == false
+            && data.get('deleted_at', null) == null
+            && data.get('deleted_by', null) == null
+            && (
+              (
+                data.kind == 'text'
+                && isReqString(data.text, 1, 2000)
+                && data.get('sticker', null) == null
+              )
+              || (
+                data.kind == 'sticker'
+                && data.text == ''
+                && ('sticker' in data)
+                && isValidStickerKey(data.sticker)
+              )
+            )
+          )
+          || (
+            data.deleted == true
+            && data.text == ''
+            && data.get('sticker', null) == null
+            && ('deleted_at' in data)
+            && data.deleted_at is timestamp
+            && ('deleted_by' in data)
+            && isValidId(data.deleted_by)
+          )
+        );
+    }
+
+    function checkMessageThreadAfter(familyId, threadId, messageId, msgData, threadAfter) {
+      let me = myMemberId(familyId);
+      return threadAfter.id == threadId
+        && threadAfter.family_id == familyId
+        && threadAfter.updated_at == request.time
+        && threadAfter.last_message != null
+        && threadAfter.last_message.id == messageId
+        && threadAfter.last_message.sender_id == me
+        && threadAfter.last_message.kind == msgData.kind
+        && threadAfter.last_message.at == request.time
+        && (
+          (threadAfter.type == 'family' && threadId == 'family')
+          || (
+            threadAfter.type == 'direct'
+            && ('member_ids' in threadAfter)
+            && threadAfter.member_ids is list
+            && threadAfter.member_ids.size() == 2
+            && me in threadAfter.member_ids
+            && canDirectMessage(familyId, me, otherDirectMemberId(threadAfter.member_ids, me))
+          )
+        );
+    }
+
+    function isMessageCoupledWithThread(familyId, threadId, messageId, msgData) {
+      return existsAfter(threadDocPath(familyId, threadId))
+        && checkMessageThreadAfter(
+          familyId,
+          threadId,
+          messageId,
+          msgData,
+          getAfter(threadDocPath(familyId, threadId)).data
+        );
+    }
+
+    function checkMessageRateLimitAfter(rlAfter, messageId) {
+      return rlAfter.lastMessageId == messageId
+        && rlAfter.lastSentAt == request.time
+        && rlAfter.updatedAt == request.time;
+    }
+
+    function isMessageCoupledWithRateLimit(familyId, memberId, messageId) {
+      return existsAfter(messageRateLimitPath(familyId, memberId))
+        && checkMessageRateLimitAfter(
+          getAfter(messageRateLimitPath(familyId, memberId)).data,
+          messageId
+        );
+    }
+
+    function isValidReactionUpdate(familyId) {
+      let me = myMemberId(familyId);
+      return onlyChangedFields(['reactions'])
+        && request.resource.data.reactions.diff(resource.data.reactions).affectedKeys().hasOnly([me])
+        && (
+          !(me in request.resource.data.reactions)
+          || isValidReactionKey(request.resource.data.reactions[me])
+        );
+    }
+
+    function canModerateFamilyChildMessage(familyId, threadId, senderId) {
+      return threadId == 'family'
+        && exists(memberDocPath(familyId, senderId))
+        && get(memberDocPath(familyId, senderId)).data.role == 'child'
+        && (isFamilyOwner(familyId) || isGuardianOf(familyId, senderId));
+    }
+
+    function isValidSoftDeleteUpdate(familyId, threadId) {
+      let me = myMemberId(familyId);
+      return onlyChangedFields(['deleted', 'text', 'sticker', 'deleted_at', 'deleted_by'])
+        && request.resource.data.deleted == true
+        && request.resource.data.text == ''
+        && request.resource.data.get('sticker', null) == null
+        && request.resource.data.deleted_at == request.time
+        && request.resource.data.deleted_by == me
+        && (
+          resource.data.sender_id == me
+          || canModerateFamilyChildMessage(familyId, threadId, resource.data.sender_id)
+        );
+    }
+
+    function isValidThreadRead(data, memberId) {
+      return data.keys().hasAll(['member_id', 'last_read_at', 'last_read_message_id'])
+        && data.keys().hasOnly(['member_id', 'last_read_at', 'last_read_message_id'])
+        && data.member_id == memberId
+        && data.last_read_at is timestamp
+        && (data.last_read_message_id == null || isValidId(data.last_read_message_id));
+    }
+
+    function isValidMessageRateLimit(data, memberId) {
+      return data.keys().hasAll(['memberId', 'windowStart', 'count', 'lastMessageId', 'lastSentAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'windowStart', 'count', 'lastMessageId', 'lastSentAt', 'updatedAt'])
+        && data.memberId == memberId
+        && data.windowStart is timestamp
+        && data.count is int
+        && data.count >= 1
+        && data.count <= 500
+        && isValidId(data.lastMessageId)
+        && data.lastSentAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidThreadPref(data, prefId) {
+      return data.keys().hasAll(['member_id', 'thread_id', 'pinned', 'muted', 'updated_at'])
+        && data.keys().hasOnly(['member_id', 'thread_id', 'pinned', 'muted', 'updated_at'])
+        && isValidId(data.member_id)
+        && isValidThreadId(data.thread_id)
+        && prefId == (data.member_id + '_' + data.thread_id)
+        && data.pinned is bool
+        && data.muted is bool
+        && data.updated_at is timestamp;
+    }
+
     function isValidMember(data, familyId, memberId) {
       return data.keys().hasAll(['id', 'family_id', 'display_name', 'role', 'status', 'created_at', 'updated_at'])
         && data.keys().hasOnly(['id', 'family_id', 'user_id', 'display_name', 'role', 'status', 'relationship', 'joined_at', 'nickname', 'about', 'map_color', 'avatar', 'created_at', 'updated_at'])
@@ -2978,6 +3293,224 @@ service cloud.firestore {
             || isFamilyOwner(familyId)
             || isGuardianOf(familyId, memberId)
           );
+      }
+
+      // -----------------------------------------------------------------------
+      // Family Messaging Threads (/families/{familyId}/threads/{threadId})
+      // -----------------------------------------------------------------------
+      match /threads/{threadId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidThreadId(threadId)
+          && (
+            (
+              resource != null
+              && (
+                resource.data.type == 'family'
+                || myMemberId(familyId) in resource.data.member_ids
+              )
+            )
+            || (
+              resource == null
+              && isOwnNullThreadId(familyId, threadId)
+            )
+          );
+
+        allow list: if isFamilyMember(familyId)
+          && (
+            resource.data.type == 'family'
+            || myMemberId(familyId) in resource.data.member_ids
+          );
+
+        allow create: if isFamilyMember(familyId)
+          && isValidThread(request.resource.data, familyId, threadId)
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time
+          && (
+            request.resource.data.type == 'family'
+            || (
+              request.resource.data.type == 'direct'
+              && myMemberId(familyId) in request.resource.data.member_ids
+              && canDirectMessage(
+                familyId,
+                myMemberId(familyId),
+                otherDirectMemberId(request.resource.data.member_ids, myMemberId(familyId))
+              )
+            )
+          )
+          && (
+            request.resource.data.last_message == null
+            || isThreadCoupledWithNewMessage(familyId, threadId, request.resource.data.last_message)
+          );
+
+        allow update: if isFamilyMember(familyId)
+          && isValidThread(request.resource.data, familyId, threadId)
+          && isThreadDataParticipant(familyId, resource.data)
+          && (
+            resource.data.type == 'family'
+            || canDirectMessage(
+              familyId,
+              myMemberId(familyId),
+              otherDirectMemberId(resource.data.member_ids, myMemberId(familyId))
+            )
+          )
+          && onlyChangedFields(['last_message', 'updated_at'])
+          && request.resource.data.updated_at == request.time
+          && isThreadCoupledWithNewMessage(familyId, threadId, request.resource.data.last_message);
+
+        allow delete: if false;
+
+        // ---------------------------------------------------------------------
+        // Thread Messages (/families/{familyId}/threads/{threadId}/messages/{messageId})
+        // ---------------------------------------------------------------------
+        match /messages/{messageId} {
+          allow get: if isFamilyMember(familyId)
+            && isValidThreadId(threadId)
+            && isValidId(messageId)
+            && isThreadParticipant(familyId, threadId);
+
+          allow list: if isFamilyMember(familyId)
+            && isValidThreadId(threadId)
+            && isThreadParticipant(familyId, threadId);
+
+          allow create: if isFamilyMember(familyId)
+            && isValidThreadId(threadId)
+            && isValidId(messageId)
+            && isValidThreadMessage(request.resource.data, threadId, messageId)
+            && request.resource.data.sender_id == myMemberId(familyId)
+            && request.resource.data.deleted == false
+            && request.resource.data.reactions.size() == 0
+            && request.resource.data.created_at == request.time
+            && isMessageCoupledWithThread(familyId, threadId, messageId, request.resource.data)
+            && isMessageCoupledWithRateLimit(familyId, myMemberId(familyId), messageId);
+
+          allow update: if isFamilyMember(familyId)
+            && isValidThreadId(threadId)
+            && isValidId(messageId)
+            && isThreadParticipant(familyId, threadId)
+            && resource.data.deleted == false
+            && isValidThreadMessage(request.resource.data, threadId, messageId)
+            && (
+              isValidReactionUpdate(familyId)
+              || isValidSoftDeleteUpdate(familyId, threadId)
+            );
+
+          allow delete: if false;
+        }
+
+        // ---------------------------------------------------------------------
+        // Thread Read Watermarks (/families/{familyId}/threads/{threadId}/reads/{memberId})
+        // ---------------------------------------------------------------------
+        match /reads/{memberId} {
+          allow get: if isFamilyMember(familyId)
+            && isValidThreadId(threadId)
+            && isValidId(memberId)
+            && isThreadParticipant(familyId, threadId);
+
+          allow list: if isFamilyMember(familyId)
+            && isValidThreadId(threadId)
+            && isThreadParticipant(familyId, threadId);
+
+          allow create: if isFamilyMember(familyId)
+            && isValidThreadId(threadId)
+            && isValidId(memberId)
+            && memberId == myMemberId(familyId)
+            && isThreadParticipant(familyId, threadId)
+            && isValidThreadRead(request.resource.data, memberId)
+            && request.resource.data.last_read_at == request.time;
+
+          allow update: if isFamilyMember(familyId)
+            && isValidThreadId(threadId)
+            && isValidId(memberId)
+            && memberId == myMemberId(familyId)
+            && isThreadParticipant(familyId, threadId)
+            && isValidThreadRead(request.resource.data, memberId)
+            && unchangedFields(['member_id'])
+            && request.resource.data.last_read_at == request.time
+            && request.resource.data.last_read_at >= resource.data.last_read_at;
+
+          allow delete: if false;
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // Message Rate Limit (/families/{familyId}/messageRateLimits/{memberId})
+      // Rolling 24h window (max 500/day) and 700ms min spacing between sends.
+      // -----------------------------------------------------------------------
+      match /messageRateLimits/{memberId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId);
+
+        allow list: if false;
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidMessageRateLimit(request.resource.data, memberId)
+          && request.resource.data.windowStart == request.time
+          && request.resource.data.count == 1
+          && request.resource.data.lastSentAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidMessageRateLimit(request.resource.data, memberId)
+          && unchangedFields(['memberId'])
+          && request.resource.data.lastMessageId != resource.data.lastMessageId
+          && request.resource.data.lastSentAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.time >= resource.data.lastSentAt + duration.value(700, 'ms')
+          && (
+            (
+              request.time >= resource.data.windowStart + duration.value(24, 'h')
+              && request.resource.data.windowStart == request.time
+              && request.resource.data.count == 1
+            )
+            || (
+              request.time < resource.data.windowStart + duration.value(24, 'h')
+              && request.resource.data.windowStart == resource.data.windowStart
+              && request.resource.data.count == resource.data.count + 1
+              && request.resource.data.count <= 500
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Thread Preferences (/families/{familyId}/threadPrefs/{prefId})
+      // Private per-member pin and mute settings; prefId = <member_id>_<thread_id>.
+      // -----------------------------------------------------------------------
+      match /threadPrefs/{prefId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidThreadPrefId(prefId)
+          && (
+            (resource != null && resource.data.member_id == myMemberId(familyId))
+            || (
+              resource == null
+              && prefId.size() > myMemberId(familyId).size() + 1
+              && prefId[0:myMemberId(familyId).size() + 1] == (myMemberId(familyId) + '_')
+            )
+          );
+
+        allow list: if isFamilyMember(familyId)
+          && resource.data.member_id == myMemberId(familyId);
+
+        allow create: if isFamilyMember(familyId)
+          && isValidThreadPrefId(prefId)
+          && isValidThreadPref(request.resource.data, prefId)
+          && request.resource.data.member_id == myMemberId(familyId)
+          && request.resource.data.updated_at == request.time;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidThreadPrefId(prefId)
+          && isValidThreadPref(request.resource.data, prefId)
+          && resource.data.member_id == myMemberId(familyId)
+          && unchangedFields(['member_id', 'thread_id'])
+          && request.resource.data.updated_at == request.time;
+
+        allow delete: if false;
       }
     }
   }

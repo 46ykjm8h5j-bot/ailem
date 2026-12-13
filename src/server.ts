@@ -1,6 +1,9 @@
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
-import { handleAylaChatRequest } from "./features/ayla/chatHandler.server";
+import {
+  handleAylaChatRequest,
+  handleAylaConfigRequest,
+} from "./features/ayla/chatHandler.server";
 import { handleAylaTranscribeRequest } from "./features/ayla/transcribeHandler.server";
 import { handleMoneyRequest } from "./features/money/moneyHandler.server";
 import { handleSafetyRequest } from "./features/safety/safetyHandler.server";
@@ -75,6 +78,9 @@ export default {
           status: 200,
           headers: { "content-type": "text/plain; charset=utf-8" },
         });
+      }
+      if (url.pathname === "/api/ayla/config") {
+        return await handleAylaConfigRequest(request);
       }
       if (url.pathname === "/api/ayla/chat") {
         return await handleAylaChatRequest(request);

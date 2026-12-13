@@ -7,13 +7,21 @@ import type { FamilyMemberProfile, RoleType } from "./types";
 export interface MyFamilyProps {
   open: boolean;
   onClose: () => void;
+  familyId?: string;
   familyName: string;
   myRole: RoleType;
   members: FamilyMemberProfile[];
   onSelectMember: (member: FamilyMemberProfile) => void;
 }
 
-export function MyFamily({ open, onClose, familyName, members, onSelectMember }: MyFamilyProps) {
+export function MyFamily({
+  open,
+  onClose,
+  familyId,
+  familyName,
+  members,
+  onSelectMember,
+}: MyFamilyProps) {
   const { t } = useT();
 
   const getRoleLabel = (role: RoleType) => {
@@ -72,6 +80,8 @@ export function MyFamily({ open, onClose, familyName, members, onSelectMember }:
                     name={member.displayName}
                     avatar={member.avatar}
                     mapColor={member.mapColor}
+                    familyId={familyId}
+                    memberId={member.id}
                     size={42}
                   />
                   <div className="min-w-0 truncate">
