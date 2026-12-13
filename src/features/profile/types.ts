@@ -4,9 +4,10 @@ export type RoleType = "owner" | "adult" | "teen" | "child";
 
 export type AvatarPhotoData = {
   kind: "photo";
-  blobUrl: string;
+  blobUrl?: string;
   blob?: Blob;
   sizeBytes?: number;
+  photoVersion?: number;
 };
 
 export type AvatarStickerData = {
@@ -83,6 +84,8 @@ export interface ProfileRepository {
   addEmergencyContact(contact: Omit<EmergencyContact, "id">): Promise<EmergencyContact>;
   updateEmergencyContact(id: string, contact: Partial<EmergencyContact>): Promise<EmergencyContact>;
   deleteEmergencyContact(id: string): Promise<void>;
+  updateMemberPhone?(memberId: string, phone: string | null): Promise<void>;
   isPersistent(): boolean;
   subscribe(listener: () => void): () => void;
+  dispose?(): void;
 }

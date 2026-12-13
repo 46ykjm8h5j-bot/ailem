@@ -2,6 +2,7 @@ import { Camera } from "lucide-react";
 import { Sticker } from "@/features/stickers/Sticker";
 import { cn } from "@/lib/utils";
 import type { AvatarData, MapColor } from "./types";
+import { useMemberAvatar } from "./useMemberAvatar";
 
 export interface MemberAvatarProps {
   name: string;
@@ -13,6 +14,9 @@ export interface MemberAvatarProps {
   onEditClick?: () => void;
   editLabel?: string;
   showRing?: boolean;
+  /** Optional Firestore scope for lazy-loading photo avatars by photoVersion. */
+  familyId?: string | null;
+  memberId?: string | null;
 }
 
 export const MAP_COLOR_PALETTES: Record<
@@ -39,7 +43,7 @@ export function getInitials(name: string): string {
 /**
  * Shared MemberAvatar component.
  * Renders all three avatar kinds:
- * 1. Photo (blobUrl or URL)
+ * 1. Photo (direct blobUrl/dataUrl, or lazily fetched via useMemberAvatar when photoVersion is set)
  * 2. Sticker (AILEM vector sticker on colored disc)
  * 3. Initials (1-2 uppercase letters on colored disc)
  */
@@ -53,7 +57,13 @@ export function MemberAvatar({
   onEditClick,
   editLabel,
   showRing = true,
+  familyId,
+  memberId,
 }: MemberAvatarProps) {
+  const lazyVersion =
+    avatar?.kind === "photo" && !avatar.blobUrl ? (avatar.photoVersion ?? null) : null;
+  const { dataUrl: lazyPhotoUrl } = useMemberAvatar(familyId, memberId, lazyVersion);
+
   const chosenColor =
     avatar?.kind === "sticker" || avatar?.kind === "initials" ? avatar.color : mapColor;
   const palette = MAP_COLOR_PALETTES[chosenColor] ?? MAP_COLOR_PALETTES.forest;
@@ -61,11 +71,13 @@ export function MemberAvatar({
   const stickerSize = Math.max(20, Math.round(size * 0.58));
   const fontSize = Math.max(12, Math.round(size * 0.38));
 
+  const resolvedPhotoSrc = avatar?.kind === "photo" ? avatar.blobUrl || lazyPhotoUrl || null : null;
+
   const content = (() => {
-    if (avatar?.kind === "photo" && avatar.blobUrl) {
+    if (resolvedPhotoSrc) {
       return (
         <img
-          src={avatar.blobUrl}
+          src={resolvedPhotoSrc}
           alt={name}
           className="h-full w-full object-cover"
           draggable={false}

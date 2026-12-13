@@ -130,7 +130,7 @@
               "type": "string",
               "enum": ["mint", "sky", "coral", "amber", "forest", "rose"]
             },
-            "photo_version": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+            "photo_version": { "type": "integer", "minimum": 1, "maximum": 4000000000 }
           },
           "required": ["kind"]
         },
@@ -1095,7 +1095,7 @@
         "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "dataUrl": { "type": "string", "minLength": 24, "maxLength": 120000 },
         "width": { "type": "integer", "minimum": 256, "maximum": 256 },
-        "version": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "version": { "type": "integer", "minimum": 1, "maximum": 4000000000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["memberId", "dataUrl", "width", "version", "updatedAt"]

@@ -67,5 +67,16 @@ describe("Profile Firestore schema sync (rules, blueprint, stickers)", () => {
     );
     expect(rulesText).toContain("match /memberAvatars/{memberId}");
     expect(rulesText).toContain("match /memberContacts/{memberId}");
+    expect(rulesText).toContain("avatar.photo_version <= 4000000000");
+    expect(rulesText).toContain("data.version <= 4000000000");
+    expect(rulesText).toContain("exists(memberDocPath(familyId, memberId))");
+
+    const avatarProp = blueprint.entities.FamilyMember?.properties?.avatar as
+      { properties?: { photo_version?: { maximum?: number } } } | undefined;
+    expect(avatarProp?.properties?.photo_version?.maximum).toBe(4_000_000_000);
+
+    const memberAvatarVersion = blueprint.entities.MemberAvatar?.properties?.version as
+      { maximum?: number } | undefined;
+    expect(memberAvatarVersion?.maximum).toBe(4_000_000_000);
   });
 });

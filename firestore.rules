@@ -231,7 +231,7 @@ service cloud.firestore {
             && ('photo_version' in avatar)
             && avatar.photo_version is int
             && avatar.photo_version >= 1
-            && avatar.photo_version <= 1000000
+            && avatar.photo_version <= 4000000000
           )
           || (
             avatar.kind == 'initials'
@@ -253,7 +253,7 @@ service cloud.firestore {
         && data.width == 256
         && data.version is int
         && data.version >= 1
-        && data.version <= 1000000
+        && data.version <= 4000000000
         && data.updatedAt is timestamp;
     }
 
@@ -2962,6 +2962,7 @@ service cloud.firestore {
 
         allow create, update: if isFamilyMember(familyId)
           && isValidId(memberId)
+          && exists(memberDocPath(familyId, memberId))
           && (
             memberId == myMemberId(familyId)
             || isFamilyOwner(familyId)

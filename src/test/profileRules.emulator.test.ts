@@ -85,7 +85,7 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
           updated_at: now,
         });
 
-        // Deliberately seed legacy member shape (no nickname, about, map_color, avatar)
+        // Legacy member document shape without nickname, about, map_color, or avatar
         await setDoc(doc(db, `families/${familyId}/members/${memberId}`), {
           id: memberId,
           family_id: familyId,
@@ -145,9 +145,9 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
   const authed = (uid: string) =>
     testEnv.authenticatedContext(uid, { email_verified: true }).firestore();
 
-  // ---- 1. Member profile field updates ----
+  // ---- 1. Member profile field rules ----
 
-  it("allows a member to update own nickname, about, map_color, and sticker avatar", async () => {
+  it("1. allows a member to update own nickname, about, map_color, and sticker avatar", async () => {
     const db = authed(child1Uid);
     await assertSucceeds(
       updateDoc(doc(db, `families/${familyId}/members/${child1MemberId}`), {
@@ -164,7 +164,7 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
     );
   });
 
-  it("keeps legacy member documents valid when updating only display_name", async () => {
+  it("2. keeps old member documents without the new fields valid on update", async () => {
     const db = authed(adultUid);
     await assertSucceeds(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
@@ -174,7 +174,7 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
     );
   });
 
-  it("denies another member (even owner) from editing someone else's profile fields", async () => {
+  it("3. denies another member (including owner) from updating someone else's profile fields", async () => {
     const ownerDb = authed(ownerUid);
     await assertFails(
       updateDoc(doc(ownerDb, `families/${familyId}/members/${adultMemberId}`), {
@@ -192,7 +192,7 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
     );
   });
 
-  it("denies self-update that attempts to change role, status, user_id, or relationship", async () => {
+  it("4. denies self-update attempting to change role, status, user_id, or relationship", async () => {
     const db = authed(child1Uid);
 
     await assertFails(
@@ -228,49 +228,60 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
     );
   });
 
-  it("denies invalid avatar kind, unknown sticker key, bad color, and oversize nickname/about", async () => {
+  it("5. denies unknown avatar kind", async () => {
     const db = authed(adultUid);
-
-    // Unknown avatar kind
     await assertFails(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
         avatar: { kind: "emoji", color: "mint" },
         updated_at: serverTimestamp(),
       }),
     );
+  });
 
-    // Unknown sticker key (e.g. legacy 'medal' or arbitrary key)
+  it("6. denies unknown sticker key", async () => {
+    const db = authed(adultUid);
     await assertFails(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
         avatar: { kind: "sticker", sticker: "medal", color: "mint" },
         updated_at: serverTimestamp(),
       }),
     );
+    await assertFails(
+      updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+        avatar: { kind: "sticker", sticker: "unicorn", color: "mint" },
+        updated_at: serverTimestamp(),
+      }),
+    );
+  });
 
-    // Bad color (e.g. purple)
+  it("7. denies bad colour on map_color and avatar.color", async () => {
+    const db = authed(adultUid);
     await assertFails(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
         map_color: "purple",
         updated_at: serverTimestamp(),
       }),
     );
-
     await assertFails(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
         avatar: { kind: "initials", color: "purple" },
         updated_at: serverTimestamp(),
       }),
     );
+  });
 
-    // Nickname > 20 chars
+  it("8. denies too-long nickname (> 20 chars)", async () => {
+    const db = authed(adultUid);
     await assertFails(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
         nickname: "A".repeat(21),
         updated_at: serverTimestamp(),
       }),
     );
+  });
 
-    // About > 80 chars
+  it("9. denies too-long about (> 80 chars)", async () => {
+    const db = authed(adultUid);
     await assertFails(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
         about: "B".repeat(81),
@@ -279,37 +290,37 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
     );
   });
 
-  // ---- 2. memberAvatars + atomic batch coupling ----
+  // ---- 2. memberAvatars + atomic batch coupling + stale-cache versioning ----
 
-  it("denies setting avatar.kind == photo without a matching memberAvatars write in the same batch", async () => {
+  it("10. denies setting avatar.kind == photo without matching memberAvatars write in the same batch", async () => {
     const db = authed(adultUid);
     await assertFails(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
-        avatar: { kind: "photo", photo_version: 1 },
+        avatar: { kind: "photo", photo_version: Math.floor(Date.now() / 1000) },
         updated_at: serverTimestamp(),
       }),
     );
   });
 
-  it("allows coupled batch writing memberAvatars + member.avatar (kind == photo), then incrementing version by 1", async () => {
+  it("11. allows creating memberAvatars with a timestamp version coupled with members.avatar and later editing nickname", async () => {
     const db = authed(adultUid);
+    const v1 = Math.floor(Date.now() / 1000);
 
-    // Create v1 atomically
-    const batch1 = writeBatch(db);
-    batch1.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+    const batch = writeBatch(db);
+    batch.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
       memberId: adultMemberId,
       dataUrl: SAMPLE_JPEG_DATA_URL,
       width: 256,
-      version: 1,
+      version: v1,
       updatedAt: serverTimestamp(),
     });
-    batch1.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
-      avatar: { kind: "photo", photo_version: 1 },
+    batch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: v1 },
       updated_at: serverTimestamp(),
     });
-    await assertSucceeds(batch1.commit());
+    await assertSucceeds(batch.commit());
 
-    // Subsequent unrelated profile edit (nickname) succeeds without re-uploading photo
+    // Subsequent unrelated nickname edit succeeds without touching memberAvatars
     await assertSucceeds(
       updateDoc(doc(db, `families/${familyId}/members/${adultMemberId}`), {
         nickname: "Turik",
@@ -317,108 +328,212 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
       }),
     );
 
-    // Another family member can get (not list) the avatar
+    // Another family member can get the avatar document directly
     const childDb = authed(child1Uid);
     await assertSucceeds(
       getDoc(doc(childDb, `families/${familyId}/memberAvatars/${adultMemberId}`)),
     );
-    await assertFails(getDocs(collection(childDb, `families/${familyId}/memberAvatars`)));
+  });
 
-    // Update to v2 atomically (version + 1)
-    const batch2 = writeBatch(db);
-    batch2.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+  it("12. allows updating memberAvatars with previous version + 1 coupled with members.avatar", async () => {
+    const db = authed(adultUid);
+    const v1 = Math.floor(Date.now() / 1000);
+
+    const createBatch = writeBatch(db);
+    createBatch.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
       memberId: adultMemberId,
       dataUrl: SAMPLE_JPEG_DATA_URL,
       width: 256,
-      version: 2,
+      version: v1,
       updatedAt: serverTimestamp(),
     });
-    batch2.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
-      avatar: { kind: "photo", photo_version: 2 },
+    createBatch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: v1 },
       updated_at: serverTimestamp(),
     });
-    await assertSucceeds(batch2.commit());
+    await assertSucceeds(createBatch.commit());
 
-    // Skipping version (2 -> 4) is denied
-    const batchSkip = writeBatch(db);
-    batchSkip.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+    const updateBatch = writeBatch(db);
+    updateBatch.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
       memberId: adultMemberId,
       dataUrl: SAMPLE_JPEG_DATA_URL,
       width: 256,
-      version: 4,
+      version: v1 + 1,
       updatedAt: serverTimestamp(),
     });
-    batchSkip.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
-      avatar: { kind: "photo", photo_version: 4 },
+    updateBatch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: v1 + 1 },
       updated_at: serverTimestamp(),
     });
-    await assertFails(batchSkip.commit());
+    await assertSucceeds(updateBatch.commit());
+  });
 
-    // Deleting memberAvatars without switching avatar.kind away from photo is denied
+  it("13. denies updating memberAvatars with version + 2", async () => {
+    const db = authed(adultUid);
+    const v1 = Math.floor(Date.now() / 1000);
+
+    const createBatch = writeBatch(db);
+    createBatch.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+      memberId: adultMemberId,
+      dataUrl: SAMPLE_JPEG_DATA_URL,
+      width: 256,
+      version: v1,
+      updatedAt: serverTimestamp(),
+    });
+    createBatch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: v1 },
+      updated_at: serverTimestamp(),
+    });
+    await assertSucceeds(createBatch.commit());
+
+    const skipBatch = writeBatch(db);
+    skipBatch.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+      memberId: adultMemberId,
+      dataUrl: SAMPLE_JPEG_DATA_URL,
+      width: 256,
+      version: v1 + 2,
+      updatedAt: serverTimestamp(),
+    });
+    skipBatch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: v1 + 2 },
+      updated_at: serverTimestamp(),
+    });
+    await assertFails(skipBatch.commit());
+  });
+
+  it("14. denies deleting memberAvatars while keeping avatar.kind == photo", async () => {
+    const db = authed(adultUid);
+    const v1 = Math.floor(Date.now() / 1000);
+
+    const createBatch = writeBatch(db);
+    createBatch.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+      memberId: adultMemberId,
+      dataUrl: SAMPLE_JPEG_DATA_URL,
+      width: 256,
+      version: v1,
+      updatedAt: serverTimestamp(),
+    });
+    createBatch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: v1 },
+      updated_at: serverTimestamp(),
+    });
+    await assertSucceeds(createBatch.commit());
+
     await assertFails(deleteDoc(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`)));
+  });
 
-    // Removing photo atomically (delete avatar doc + switch avatar.kind to initials) succeeds
-    const batchRemove = writeBatch(db);
-    batchRemove.delete(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`));
-    batchRemove.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+  it("15. allows deleting memberAvatars with avatar switch and then re-creating with a larger timestamp version", async () => {
+    const db = authed(adultUid);
+    const v1 = Math.floor(Date.now() / 1000);
+
+    const createBatch = writeBatch(db);
+    createBatch.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+      memberId: adultMemberId,
+      dataUrl: SAMPLE_JPEG_DATA_URL,
+      width: 256,
+      version: v1,
+      updatedAt: serverTimestamp(),
+    });
+    createBatch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: v1 },
+      updated_at: serverTimestamp(),
+    });
+    await assertSucceeds(createBatch.commit());
+
+    // Delete avatar + switch member away from photo atomically
+    const deleteBatch = writeBatch(db);
+    deleteBatch.delete(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`));
+    deleteBatch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
       avatar: { kind: "initials", color: "forest" },
       updated_at: serverTimestamp(),
     });
-    await assertSucceeds(batchRemove.commit());
+    await assertSucceeds(deleteBatch.commit());
+
+    // Re-create with a larger version (e.g. later timestamp so stale cache cannot collide)
+    const vLater = v1 + 60;
+    const recreateBatch = writeBatch(db);
+    recreateBatch.set(doc(db, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+      memberId: adultMemberId,
+      dataUrl: SAMPLE_JPEG_DATA_URL,
+      width: 256,
+      version: vLater,
+      updatedAt: serverTimestamp(),
+    });
+    recreateBatch.update(doc(db, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: vLater },
+      updated_at: serverTimestamp(),
+    });
+    await assertSucceeds(recreateBatch.commit());
   });
 
-  it("denies another member writing memberAvatars, oversize dataUrl (>120000), wrong prefix, and list", async () => {
+  it("16. denies another member from writing my memberAvatars document", async () => {
     const ownerDb = authed(ownerUid);
-    // Owner trying to write adult's avatar
     await assertFails(
       setDoc(doc(ownerDb, `families/${familyId}/memberAvatars/${adultMemberId}`), {
         memberId: adultMemberId,
         dataUrl: SAMPLE_JPEG_DATA_URL,
         width: 256,
-        version: 1,
+        version: Math.floor(Date.now() / 1000),
         updatedAt: serverTimestamp(),
       }),
     );
+  });
 
-    // Owner trying to list memberAvatars -> denied for everyone
-    await assertFails(getDocs(collection(ownerDb, `families/${familyId}/memberAvatars`)));
-
+  it("17. denies wrong dataUrl prefix on memberAvatars (PNG / SVG / HTTPS)", async () => {
     const adultDb = authed(adultUid);
-    // Oversize dataUrl (> 120000 chars)
+    const v1 = Math.floor(Date.now() / 1000);
+
+    for (const badUrl of [
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+      "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      "https://example.com/avatar.jpg",
+    ]) {
+      const batch = writeBatch(adultDb);
+      batch.set(doc(adultDb, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+        memberId: adultMemberId,
+        dataUrl: badUrl,
+        width: 256,
+        version: v1,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(adultDb, `families/${familyId}/members/${adultMemberId}`), {
+        avatar: { kind: "photo", photo_version: v1 },
+        updated_at: serverTimestamp(),
+      });
+      await assertFails(batch.commit());
+    }
+  });
+
+  it("18. denies oversize dataUrl (> 120000 chars) on memberAvatars", async () => {
+    const adultDb = authed(adultUid);
+    const v1 = Math.floor(Date.now() / 1000);
     const oversized = "data:image/jpeg;base64," + "A".repeat(120000);
-    const batchOversize = writeBatch(adultDb);
-    batchOversize.set(doc(adultDb, `families/${familyId}/memberAvatars/${adultMemberId}`), {
+
+    const batch = writeBatch(adultDb);
+    batch.set(doc(adultDb, `families/${familyId}/memberAvatars/${adultMemberId}`), {
       memberId: adultMemberId,
       dataUrl: oversized,
       width: 256,
-      version: 1,
+      version: v1,
       updatedAt: serverTimestamp(),
     });
-    batchOversize.update(doc(adultDb, `families/${familyId}/members/${adultMemberId}`), {
-      avatar: { kind: "photo", photo_version: 1 },
+    batch.update(doc(adultDb, `families/${familyId}/members/${adultMemberId}`), {
+      avatar: { kind: "photo", photo_version: v1 },
       updated_at: serverTimestamp(),
     });
-    await assertFails(batchOversize.commit());
-
-    // Wrong prefix (PNG instead of JPEG)
-    const batchPng = writeBatch(adultDb);
-    batchPng.set(doc(adultDb, `families/${familyId}/memberAvatars/${adultMemberId}`), {
-      memberId: adultMemberId,
-      dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
-      width: 256,
-      version: 1,
-      updatedAt: serverTimestamp(),
-    });
-    batchPng.update(doc(adultDb, `families/${familyId}/members/${adultMemberId}`), {
-      avatar: { kind: "photo", photo_version: 1 },
-      updated_at: serverTimestamp(),
-    });
-    await assertFails(batchPng.commit());
+    await assertFails(batch.commit());
   });
 
-  // ---- 3. memberContacts privacy & write rules ----
+  it("19. denies list on memberAvatars for every member role", async () => {
+    const ownerDb = authed(ownerUid);
+    const childDb = authed(child1Uid);
+    await assertFails(getDocs(collection(ownerDb, `families/${familyId}/memberAvatars`)));
+    await assertFails(getDocs(collection(childDb, `families/${familyId}/memberAvatars`)));
+  });
 
-  it("allows child to read own phone and adult/owner phones, but denies reading another child's or teen's phone", async () => {
+  // ---- 3. memberContacts privacy, existence & write rules ----
+
+  it("20. allows child to read own and adult/owner phones, but denies reading another child's or teen's phone", async () => {
     const child1Db = authed(child1Uid);
 
     await assertSucceeds(
@@ -435,14 +550,14 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
       getDoc(doc(child1Db, `families/${familyId}/memberContacts/${child2MemberId}`)),
     );
     await assertFails(getDoc(doc(child1Db, `families/${familyId}/memberContacts/${teenMemberId}`)));
-
-    // Non-adult cannot list memberContacts
-    await assertFails(getDocs(collection(child1Db, `families/${familyId}/memberContacts`)));
-    const teenDb = authed(teenUid);
-    await assertFails(getDocs(collection(teenDb, `families/${familyId}/memberContacts`)));
   });
 
-  it("allows adults and owner to read and list all memberContacts", async () => {
+  it("21. denies non-adult list on memberContacts, and allows adult/owner get and list", async () => {
+    const child1Db = authed(child1Uid);
+    const teenDb = authed(teenUid);
+    await assertFails(getDocs(collection(child1Db, `families/${familyId}/memberContacts`)));
+    await assertFails(getDocs(collection(teenDb, `families/${familyId}/memberContacts`)));
+
     const adultDb = authed(adultUid);
     await assertSucceeds(
       getDoc(doc(adultDb, `families/${familyId}/memberContacts/${child1MemberId}`)),
@@ -450,8 +565,7 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
     await assertSucceeds(getDocs(collection(adultDb, `families/${familyId}/memberContacts`)));
   });
 
-  it("allows self, owner, and assigned guardian to write phone, but denies non-guardian adult", async () => {
-    // Guardian writes assigned child1's phone -> allowed
+  it("22. allows self, family owner, and assigned guardian to write memberContacts (and rejects bad phone format)", async () => {
     const guardianDb = authed(guardianUid);
     await assertSucceeds(
       setDoc(doc(guardianDb, `families/${familyId}/memberContacts/${child1MemberId}`), {
@@ -461,26 +575,6 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
       }),
     );
 
-    // Guardian writes unassigned child2's phone -> denied
-    await assertFails(
-      setDoc(doc(guardianDb, `families/${familyId}/memberContacts/${child2MemberId}`), {
-        memberId: child2MemberId,
-        phone: "+994 50 999 88 77",
-        updatedAt: serverTimestamp(),
-      }),
-    );
-
-    // Non-guardian adult writes child1's phone -> denied
-    const adultDb = authed(adultUid);
-    await assertFails(
-      setDoc(doc(adultDb, `families/${familyId}/memberContacts/${child1MemberId}`), {
-        memberId: child1MemberId,
-        phone: "+994 50 777 66 55",
-        updatedAt: serverTimestamp(),
-      }),
-    );
-
-    // Owner writes any member's phone (including clearing to null) -> allowed
     const ownerDb = authed(ownerUid);
     await assertSucceeds(
       setDoc(doc(ownerDb, `families/${familyId}/memberContacts/${child2MemberId}`), {
@@ -490,7 +584,6 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
       }),
     );
 
-    // Member writes own phone -> allowed, invalid phone format -> denied
     const child1Db = authed(child1Uid);
     await assertSucceeds(
       setDoc(doc(child1Db, `families/${familyId}/memberContacts/${child1MemberId}`), {
@@ -508,15 +601,53 @@ describe.skipIf(!hasEmulator)("Profile Firestore Rules (Firebase Emulator)", () 
     );
   });
 
-  // ---- 4. Outsider denied everywhere ----
+  it("23. denies non-guardian adult (and unassigned guardian) from writing a child's phone", async () => {
+    const adultDb = authed(adultUid);
+    await assertFails(
+      setDoc(doc(adultDb, `families/${familyId}/memberContacts/${child1MemberId}`), {
+        memberId: child1MemberId,
+        phone: "+994 50 777 66 55",
+        updatedAt: serverTimestamp(),
+      }),
+    );
 
-  it("denies outsider reads and writes across members, memberAvatars, and memberContacts", async () => {
+    const guardianDb = authed(guardianUid);
+    await assertFails(
+      setDoc(doc(guardianDb, `families/${familyId}/memberContacts/${child2MemberId}`), {
+        memberId: child2MemberId,
+        phone: "+994 50 777 66 55",
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  it("24. denies memberContacts create/update when target member document does not exist in the same family", async () => {
+    const ownerDb = authed(ownerUid);
+    await assertFails(
+      setDoc(doc(ownerDb, `families/${familyId}/memberContacts/nonexistent-member`), {
+        memberId: "nonexistent-member",
+        phone: "+994 50 111 22 33",
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  // ---- 4. Outsider isolation ----
+
+  it("25. denies outsider reads, writes, and lists across members, memberAvatars, and memberContacts", async () => {
     const outsiderDb = authed(outsiderUid);
 
     await assertFails(getDoc(doc(outsiderDb, `families/${familyId}/members/${ownerMemberId}`)));
     await assertFails(
+      updateDoc(doc(outsiderDb, `families/${familyId}/members/${ownerMemberId}`), {
+        nickname: "Intruder",
+        updated_at: serverTimestamp(),
+      }),
+    );
+    await assertFails(
       getDoc(doc(outsiderDb, `families/${familyId}/memberAvatars/${ownerMemberId}`)),
     );
+    await assertFails(getDocs(collection(outsiderDb, `families/${familyId}/memberAvatars`)));
     await assertFails(
       getDoc(doc(outsiderDb, `families/${familyId}/memberContacts/${ownerMemberId}`)),
     );
