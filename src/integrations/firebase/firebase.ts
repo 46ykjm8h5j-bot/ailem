@@ -39,7 +39,15 @@ export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
-): never {
+): void {
+  const errCode =
+    error && typeof error === "object" && "code" in error
+      ? String((error as { code: unknown }).code)
+      : "";
+  if (!auth.currentUser || errCode === "permission-denied" || errCode === "not-found") {
+    console.warn("Gracefully suppressed Firestore error:", path, error);
+    return;
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {

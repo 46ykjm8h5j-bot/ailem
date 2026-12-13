@@ -80,7 +80,7 @@ export function SignInView({ onForgot, onBack, onSubmitSignIn, isDemo = true }: 
               inputMode="email"
               autoComplete="email"
               value={email}
-              placeholder="ad@nümunə.az"
+              placeholder={t("ob.signin.emailPlaceholder")}
               onChange={(e) => {
                 setEmail(e.target.value);
                 setState("idle");

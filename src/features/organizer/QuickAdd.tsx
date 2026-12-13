@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { CalendarPlus, ListTodo, ShoppingBasket } from "lucide-react";
+import { CalendarPlus, ListTodo, ShoppingBasket, Sparkles } from "lucide-react";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
 import { Button } from "@/components/ailem/primitives";
 import type { AccountData } from "@/features/account/functions";
@@ -13,10 +13,12 @@ export function QuickAdd({
   account,
   onClose,
   date,
+  onAskAyla,
 }: {
   account: AccountData;
   onClose: () => void;
   date?: string;
+  onAskAyla?: () => void;
 }) {
   const { t } = useT();
   const [kind, setKind] = useState<"event" | "task" | "item" | "list" | null>(null),
@@ -79,6 +81,19 @@ export function QuickAdd({
             <Button variant="soft" icon={ShoppingBasket} onClick={() => setKind("item")}>
               {t("m2.newItem")}
             </Button>
+            {onAskAyla && (
+              <Button
+                variant="soft"
+                icon={Sparkles}
+                data-testid="quick-add-ask-ayla"
+                onClick={() => {
+                  onClose();
+                  onAskAyla();
+                }}
+              >
+                {t("real.home.askAyla")}
+              </Button>
+            )}
           </>
         )}
       </div>

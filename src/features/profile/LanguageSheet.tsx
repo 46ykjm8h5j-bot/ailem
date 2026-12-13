@@ -6,15 +6,17 @@ import { cn } from "@/lib/utils";
 export interface LanguageSheetProps {
   open: boolean;
   onClose: () => void;
+  onSelectLang?: (code: Lang) => void;
 }
 
 const SUPPORTED_LANGS: Lang[] = ["az", "en", "ru", "tr"];
 
-export function LanguageSheet({ open, onClose }: LanguageSheetProps) {
+export function LanguageSheet({ open, onClose, onSelectLang }: LanguageSheetProps) {
   const { t, lang, setLang } = useT();
 
   const handleSelect = (code: Lang) => {
     setLang(code);
+    onSelectLang?.(code);
   };
 
   return (

@@ -2,7 +2,6 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { useSuspenseQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
 import {
-  Bell,
   Home,
   Map,
   CalendarDays,
@@ -33,7 +32,6 @@ import { RealAiScreen } from "@/features/ayla/RealAiScreen";
 import { AdultMoneyScreen } from "@/features/money/AdultMoneyScreen";
 import { ChildMoneyScreen } from "@/features/money/ChildMoneyScreen";
 import { usePendingMoneyRequestsCount } from "@/features/money/api";
-import { AlertsNotificationSheet } from "@/features/safety/AlertsSheet";
 import {
   ActiveSosSheet,
   CheckInSheet,
@@ -44,7 +42,10 @@ import { useFamilySafetyLive, useSafetyContext } from "@/features/safety/api";
 import type { SavedPlaceGeo } from "@/features/safety/types";
 import { accountQuery } from "./query";
 import { ProfileSheet, type ProfileSheetView } from "./ProfileSheet";
-import { AccountTitle, useSavedLanguage } from "./UI";
+import { RealInboxSheet } from "./RealInboxSheet";
+import { RealMessagesSheet } from "./RealMessagesSheet";
+import { RealSchoolScreen } from "./RealSchoolScreen";
+import { useSavedLanguage } from "./UI";
 export function AccountApp() {
   const { data: account } = useSuspenseQuery(shellQuery);
   const { t } = useT();
@@ -61,6 +62,8 @@ export function AccountApp() {
     [replyBusy, setReplyBusy] = useState(false),
     [profileInitialView, setProfileInitialView] = useState<ProfileSheetView>("profile"),
     [alertsOpen, setAlertsOpen] = useState(false),
+    [messagesOpen, setMessagesOpen] = useState(false),
+    [messagesInitialMemberId, setMessagesInitialMemberId] = useState<string | null>(null),
     [sosConfirmOpen, setSosConfirmOpen] = useState(false),
     [activeSosOpen, setActiveSosOpen] = useState(false),
     [checkInOpen, setCheckInOpen] = useState(false),
@@ -273,33 +276,14 @@ export function AccountApp() {
         {!isMap && (
           <header className="flex shrink-0 items-center justify-between px-5 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
             <BrandLogo size={36} />
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-label={t("m6.alerts.openAria")}
-                data-testid="header-alerts-btn"
-                onClick={() => setAlertsOpen(true)}
-                className="pressable relative inline-flex size-11 items-center justify-center rounded-full bg-card text-ink shadow-soft"
-              >
-                <Bell className="size-5" strokeWidth={1.8} aria-hidden />
-                {safety.unreadAlertsCount > 0 && (
-                  <span
-                    data-testid="header-alerts-badge"
-                    className="absolute right-1 top-1 flex min-w-[18px] items-center justify-center rounded-full bg-forest px-1 text-[10px] font-bold leading-4 text-primary-foreground ring-2 ring-card"
-                  >
-                    {safety.unreadAlertsCount > 9 ? "9+" : safety.unreadAlertsCount}
-                  </span>
-                )}
-              </button>
-              <IconButton
-                icon={CircleUserRound}
-                label={t("profile.open")}
-                onClick={() => {
-                  setProfileInitialView("profile");
-                  setProfile(true);
-                }}
-              />
-            </div>
+            <IconButton
+              icon={CircleUserRound}
+              label={t("profile.open")}
+              onClick={() => {
+                setProfileInitialView("profile");
+                setProfile(true);
+              }}
+            />
           </header>
         )}
         <main
@@ -324,6 +308,16 @@ export function AccountApp() {
                 setTab("finance");
               }}
               onOpenChildMoney={() => setChildMoneyOpen(true)}
+              onOpenInbox={() => setAlertsOpen(true)}
+              unreadAlertsCount={safety.unreadAlertsCount}
+              onOpenMessages={() => {
+                setMessagesInitialMemberId(null);
+                setMessagesOpen(true);
+              }}
+              onGoToAi={() => {
+                setAiMounted(true);
+                setTab("ai");
+              }}
             />
           </div>
           <div hidden={tab !== "calendar"}>{calendarMounted && <Calendar account={account} />}</div>
@@ -333,13 +327,17 @@ export function AccountApp() {
           <div hidden={tab !== "finance"}>
             {financeMounted && !youth && <AdultMoneyScreen account={account} />}
           </div>
-          {tab === "school" && (
-            <>
-              <AccountTitle>{t(`tab.${tab}`)}</AccountTitle>
-              <SampleBadge />
-              <p className="mt-4 text-sm text-muted-foreground">{t("acct.unbuilt")}</p>
-            </>
-          )}
+          <div hidden={tab !== "school"}>
+            {tab === "school" && youth && (
+              <RealSchoolScreen
+                child={account.membership?.role === "child"}
+                onGoToAi={() => {
+                  setAiMounted(true);
+                  setTab("ai");
+                }}
+              />
+            )}
+          </div>
         </main>
         <nav
           aria-label={t("nav.label")}
@@ -451,17 +449,25 @@ export function AccountApp() {
             places={safetyCtx.places}
             isSharingLocation={safetyCtx.isSharingLocation}
           />
-          <AlertsNotificationSheet
+          <RealInboxSheet
             open={alertsOpen}
             onClose={() => setAlertsOpen(false)}
             alerts={safety.alerts}
             members={account.members}
             places={safetyCtx.places}
             onMarkRead={safety.markAlertRead}
+            incomingPing={pings.incomingBannerPing}
+            onDismissPing={pings.dismissIncoming}
             onOpenSafetySettings={() => {
               setProfileInitialView("safety");
               setProfile(true);
             }}
+          />
+          <RealMessagesSheet
+            open={messagesOpen}
+            onClose={() => setMessagesOpen(false)}
+            account={account}
+            initialMemberId={messagesInitialMemberId}
           />
         </>
       )}
@@ -489,13 +495,5 @@ function ConnectedProfile({
   const { data } = useSuspenseQuery(accountQuery);
   return (
     <ProfileSheet open onClose={onClose} account={data} initialView={initialView} places={places} />
-  );
-}
-function SampleBadge() {
-  const { t } = useT();
-  return (
-    <span className="rounded-full bg-surface-strong px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
-      {t("sample.label")}
-    </span>
   );
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useRef, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import {
   ChevronLeft,
@@ -16,13 +16,23 @@ import {
   Pencil,
   Trash2,
   MapPin,
+  RefreshCw,
+  TriangleAlert,
 } from "lucide-react";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
-import { Button, IconButton, SegmentedControl, Toggle } from "@/components/ailem/primitives";
-import { AccountField } from "@/features/account/UI";
+import {
+  Avatar,
+  Button,
+  IconButton,
+  SegmentedControl,
+  Skeleton,
+  Toggle,
+} from "@/components/ailem/primitives";
 import type { AccountData } from "@/features/account/functions";
+import { initials } from "@/features/account/rules";
 import { useT } from "@/i18n";
-import { localizedDate, calendarLocale } from "@/lib/calendar";
+import { localizedDate, calendarLocale, weekDates } from "@/lib/calendar";
+import { cn } from "@/lib/utils";
 import { organizerQuery, type LoadedEvent } from "./data";
 import {
   addDate,
@@ -37,13 +47,14 @@ import {
 } from "./time";
 import { EventEditor } from "./EventEditor";
 import { QuickAdd } from "./QuickAdd";
-import {
-  ErrorNotice,
-  LoadingRows,
-  DeleteConfirmation,
-  SectionHeader,
-  useOrganizerAction,
-} from "./Common";
+import { ErrorNotice, DeleteConfirmation, useOrganizerAction } from "./Common";
+
+const MEMBER_TONES = ["mint", "blue", "peach", "sage"] as const;
+const PULL_TRIGGER = 64;
+
+const isReducedMotion = () =>
+  typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 export function EventBadge({ category }: { category: LoadedEvent["category"] }) {
   const { t } = useT();
   const icons = {
@@ -58,12 +69,13 @@ export function EventBadge({ category }: { category: LoadedEvent["category"] }) 
   };
   const Icon = icons[category];
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-mint px-2.5 py-1 text-xs font-semibold text-forest">
-      <Icon className="size-3.5" />
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-mint px-2.5 py-1 text-xs font-semibold text-forest">
+      <Icon className="size-3.5" aria-hidden />
       {t(category === "work" ? "m2.work" : `cal.${category}`)}
     </span>
   );
 }
+
 export function OccurrenceRow({
   occurrence,
   onClick,
@@ -80,24 +92,30 @@ export function OccurrenceRow({
     minute: "2-digit",
   });
   return (
-    <Button
-      variant="soft"
-      className="flex min-h-20 w-full justify-start gap-3 rounded-none border-b border-hairline bg-transparent px-0 py-3 text-left text-ink"
+    <button
+      type="button"
+      className="pressable flex min-h-[72px] w-full items-center gap-3.5 border-b border-hairline py-3 text-left text-ink last:border-0"
       onClick={onClick}
     >
-      <CalendarDays className="size-5 shrink-0 text-forest" />
+      <span className="h-10 w-1.5 shrink-0 rounded-full bg-forest" aria-hidden />
+      <span className="w-14 shrink-0 text-[13px] font-bold tabular-nums text-ink">
+        {occurrence.event.all_day ? t("cal.allDay") : formatter.format(new Date(occurrence.start))}
+      </span>
       <span className="min-w-0 flex-1">
-        <span className="block break-words text-[15px] font-bold">{occurrence.event.title}</span>
-        <span className="mt-1 block text-xs font-medium text-muted-foreground">
-          {occurrence.event.all_day
-            ? t("cal.allDay")
-            : formatter.format(new Date(occurrence.start))}
+        <span className="block break-words text-[15px] font-bold text-ink">
+          {occurrence.event.title}
         </span>
+        {occurrence.event.location_text && (
+          <span className="mt-0.5 block truncate text-xs font-medium text-muted-foreground">
+            {occurrence.event.location_text}
+          </span>
+        )}
       </span>
       <EventBadge category={occurrence.event.category} />
-    </Button>
+    </button>
   );
 }
+
 export function EventDetails({
   account,
   occurrence,
@@ -110,8 +128,8 @@ export function EventDetails({
   onClose: () => void;
 }) {
   const { t, lang } = useT();
-  const [edit, setEdit] = useState(false),
-    [remove, setRemove] = useState(false);
+  const [edit, setEdit] = useState(false);
+  const [remove, setRemove] = useState(false);
   const op = useOrganizerAction(account.family?.id ?? "");
   const isAdult = account.membership?.role === "owner" || account.membership?.role === "adult";
   const creator = event.created_by === account.profile?.id;
@@ -287,16 +305,21 @@ export function EventDetails({
     </>
   );
 }
+
 export function Calendar({ account }: { account: AccountData }) {
   const { t, lang } = useT();
   const zone = account.profile?.timezone ?? "Asia/Baku";
   const userId = account.profile?.id ?? "";
   const familyId = account.family?.id ?? "";
-  const [date, setDate] = useState(() => todayInZone(zone)),
-    [view, setView] = useState<"day" | "week" | "month" | "agenda">("week"),
-    [member, setMember] = useState("all"),
-    [add, setAdd] = useState(false),
-    [selected, setSelected] = useState<string | null>(null);
+  const [date, setDate] = useState(() => todayInZone(zone));
+  const [view, setView] = useState<"day" | "week" | "month" | "agenda">("week");
+  const [member, setMember] = useState("all");
+  const [add, setAdd] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [pull, setPull] = useState(0);
+  const rootRef = useRef<HTMLElement>(null);
+  const touchRef = useRef<number | null>(null);
+
   const range = dateRange(date, view);
   const instant = instantRange(range.from, range.to, zone);
   // Widen UTC bounds for all-day dates, without changing their displayed dates.
@@ -343,6 +366,9 @@ export function Calendar({ account }: { account: AccountData }) {
     },
     (_, i) => addDate(range.from, i),
   );
+  const stripDates = weekDates(date);
+  const activeMembers = account.members.filter((m) => m.status === "active");
+
   const onDay = (o: Occurrence, day: string) =>
     o.event.all_day
       ? o.date <= day && o.end > `${day}T00:00:00Z`
@@ -351,19 +377,97 @@ export function Calendar({ account }: { account: AccountData }) {
           new Date(Math.max(Date.parse(o.start), Date.parse(o.end) - 1)).toISOString(),
           zone,
         ) >= day;
+
   const move = (direction: number) =>
     setDate(
       view === "month"
         ? addMonths(date, direction)
         : addDate(date, direction * (view === "day" ? 1 : view === "agenda" ? 31 : 7)),
     );
+
+  const scroller = () => rootRef.current?.closest("main") as HTMLElement | null;
+
   return (
-    <section>
-      <SectionHeader
-        title={t("tab.calendar")}
-        onAdd={() => setAdd(true)}
-        onRefresh={() => void query.refetch()}
-      />
+    <section
+      ref={rootRef}
+      data-testid="real-calendar-screen"
+      className="pb-16"
+      onTouchStart={(e) => {
+        if (isReducedMotion()) return;
+        touchRef.current =
+          (scroller()?.scrollTop ?? 0) <= 0 && !query.isFetching
+            ? (e.touches[0]?.clientY ?? null)
+            : null;
+      }}
+      onTouchMove={(e) => {
+        if (touchRef.current === null) return;
+        const dy = (e.touches[0]?.clientY ?? touchRef.current) - touchRef.current;
+        setPull(Math.max(0, Math.min(96, dy * 0.5)));
+      }}
+      onTouchEnd={() => {
+        if (touchRef.current !== null && pull >= PULL_TRIGGER) {
+          void query.refetch();
+        }
+        touchRef.current = null;
+        setPull(0);
+      }}
+    >
+      {pull > 0 && (
+        <div className="flex justify-center py-2 text-forest">
+          <RefreshCw className="size-5" aria-label={t("home.refreshing")} />
+        </div>
+      )}
+
+      {/* Demo-styled Month/Year header + Prev/Next + Add */}
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h1 className="min-w-0 break-words text-[23px] font-extrabold capitalize leading-tight tracking-[-0.02em] text-ink">
+          {localizedDate(date, lang, { month: "long", year: "numeric" })}
+        </h1>
+        <div className="flex shrink-0 items-center gap-1">
+          <IconButton
+            icon={ChevronLeft}
+            label={t("m2.previous")}
+            onClick={() => move(-1)}
+            className="bg-transparent shadow-none"
+          />
+          <IconButton
+            icon={ChevronRight}
+            label={t("m2.next")}
+            onClick={() => move(1)}
+            className="bg-transparent shadow-none"
+          />
+          <IconButton
+            icon={Plus}
+            label={t("m2.quickAdd")}
+            onClick={() => setAdd(true)}
+            className="bg-forest text-primary-foreground shadow-soft"
+          />
+        </div>
+      </div>
+
+      {/* Selected date caption + Today button */}
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <p className="text-xs font-medium capitalize text-muted-foreground">
+          {localizedDate(date, lang, { weekday: "long", day: "numeric", month: "short" })}
+        </p>
+        <div className="flex items-center gap-1.5">
+          <IconButton
+            icon={RefreshCw}
+            label={t("m2.refresh")}
+            onClick={() => void query.refetch()}
+            className="size-10 bg-surface shadow-none"
+          />
+          <Button
+            variant="soft"
+            className="min-h-10 px-4 text-xs"
+            onClick={() => setDate(todayInZone(zone))}
+          >
+            {t("m2.today")}
+          </Button>
+        </div>
+      </div>
+
+      {/* View Switcher */}
       <SegmentedControl
         value={view}
         onChange={setView}
@@ -372,136 +476,244 @@ export function Calendar({ account }: { account: AccountData }) {
           label: t(`cal.${value}`),
         }))}
       />
-      <div className="my-4 flex items-center gap-2">
-        <IconButton icon={ChevronLeft} label={t("m2.previous")} onClick={() => move(-1)} />
-        <div className="min-w-0 flex-1">
-          <AccountField
-            label={t("m2.startDate")}
-            type="date"
-            value={date}
-            onChange={(e) => {
-              if (e.target.value) setDate(e.target.value);
-            }}
-          />
+
+      {/* 7-day interactive pill strip for Day / Week */}
+      {(view === "day" || view === "week") && (
+        <div className="no-scrollbar -mx-5 mt-5 overflow-x-auto px-5">
+          <div className="grid min-w-[320px] grid-cols-7 gap-1">
+            {stripDates.map((d) => {
+              const isSelected = d === date;
+              const hasEvents = occurrences.some((o) => onDay(o, d));
+              return (
+                <Button
+                  key={d}
+                  variant="soft"
+                  aria-pressed={isSelected}
+                  aria-label={localizedDate(d, lang, {
+                    weekday: "long",
+                    day: "numeric",
+                    month: "long",
+                  })}
+                  onClick={() => setDate(d)}
+                  className={cn(
+                    "min-h-[76px] flex-col gap-1 rounded-full px-1 text-ink",
+                    isSelected ? "bg-forest text-primary-foreground shadow-soft" : "bg-transparent",
+                  )}
+                >
+                  <span className="text-[10px] font-medium capitalize">
+                    {localizedDate(d, lang, { weekday: "short" })}
+                  </span>
+                  <span className="text-[17px] font-bold">
+                    {localizedDate(d, lang, { day: "numeric" })}
+                  </span>
+                  <span
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      hasEvents
+                        ? isSelected
+                          ? "bg-primary-foreground"
+                          : "bg-accent"
+                        : "bg-transparent",
+                    )}
+                  />
+                </Button>
+              );
+            })}
+          </div>
         </div>
-        <IconButton icon={ChevronRight} label={t("m2.next")} onClick={() => move(1)} />
-      </div>
-      <Button variant="soft" onClick={() => setDate(todayInZone(zone))}>
-        {t("m2.today")}
-      </Button>
-      <div className="no-scrollbar my-4 flex gap-2 overflow-x-auto">
-        <Button variant="soft" aria-pressed={member === "all"} onClick={() => setMember("all")}>
+      )}
+
+      {/* Active family member filter chips */}
+      <div className="no-scrollbar -mx-5 my-5 flex gap-2 overflow-x-auto px-5 pb-1">
+        <Button
+          variant="soft"
+          aria-pressed={member === "all"}
+          onClick={() => setMember("all")}
+          icon={CalendarDays}
+          className={cn(
+            "shrink-0 px-3.5 text-xs",
+            member === "all"
+              ? "bg-forest text-primary-foreground shadow-soft"
+              : "bg-white text-muted-foreground shadow-soft",
+          )}
+        >
           {t("m2.all")}
         </Button>
-        {account.members
-          .filter((m) => m.status === "active")
-          .map((m) => (
-            <Button
-              key={m.id}
-              variant="soft"
-              className={
-                member === m.id
-                  ? "shrink-0 bg-forest text-primary-foreground"
-                  : "shrink-0 bg-surface text-ink"
-              }
-              aria-pressed={member === m.id}
-              onClick={() => setMember(m.id)}
-            >
-              {m.display_name}
-            </Button>
-          ))}
+        {activeMembers.map((m, idx) => (
+          <Button
+            key={m.id}
+            variant="soft"
+            aria-pressed={member === m.id}
+            onClick={() => setMember(m.id)}
+            className={cn(
+              "shrink-0 px-3 text-xs",
+              member === m.id
+                ? "bg-forest text-primary-foreground shadow-soft"
+                : "bg-white text-muted-foreground shadow-soft",
+            )}
+          >
+            <Avatar
+              initials={initials(m.display_name)}
+              tone={MEMBER_TONES[idx % MEMBER_TONES.length]!}
+              size={24}
+            />
+            <span>{m.display_name}</span>
+          </Button>
+        ))}
       </div>
+
+      {/* Conflict banner */}
       {conflict && (
-        <p role="status" className="mb-4 rounded-2xl bg-pastel-peach p-3 text-sm">
-          {t("m2.conflict")}
-        </p>
+        <div
+          role="status"
+          className="mb-5 flex items-center gap-2.5 rounded-2xl bg-pastel-peach p-3.5 shadow-soft"
+        >
+          <TriangleAlert className="size-5 shrink-0 text-ink" aria-hidden />
+          <p className="text-xs font-semibold text-ink">{t("m2.conflict")}</p>
+        </div>
       )}
+
+      {/* Calendar Body */}
       {query.isPending ? (
-        <LoadingRows />
+        <div role="status" aria-label={t("home.loading")} className="space-y-3 py-2">
+          <Skeleton className="h-10 w-2/3 rounded-2xl" />
+          <Skeleton className="h-24 w-full rounded-3xl" />
+          <Skeleton className="h-24 w-full rounded-3xl" />
+        </div>
       ) : query.isError ? (
         <ErrorNotice error="load" onRetry={() => void query.refetch()} />
       ) : (
-        <>
+        <div key={view} className="scope-in">
           {view === "month" && (
-            <div className="mb-6 grid grid-cols-7 border-t border-hairline">
-              {[1, 2, 3, 4, 5, 6, 0].map((day) => (
-                <span
-                  key={`weekday:${day}`}
-                  className="py-3 text-center text-xs font-semibold text-muted-foreground"
-                >
-                  {t(`cal.weekdayShort.${day}` as "cal.weekdayShort.0")}
-                </span>
-              ))}
-              {days.map((day) => (
-                <Button
-                  key={day}
-                  variant="soft"
-                  className={`flex min-h-20 min-w-0 flex-col gap-2 rounded-none border-b border-hairline px-1 py-2 ${day === date ? "bg-mint text-forest" : "bg-transparent text-ink"}`}
-                  onClick={() => {
-                    setDate(day);
-                    setView("day");
-                  }}
-                >
-                  <span className="text-sm">{Number(day.slice(-2))}</span>
-                  <span className="min-h-4 text-xs text-forest">
-                    {occurrences.filter((o) => onDay(o, day)).length || ""}
+            <div className="mb-6 rounded-3xl bg-white p-3.5 shadow-soft">
+              <div className="mb-2 grid grid-cols-7">
+                {[1, 2, 3, 4, 5, 6, 0].map((weekday) => (
+                  <span
+                    key={`weekday:${weekday}`}
+                    className="py-1 text-center text-[10px] font-bold uppercase text-muted-foreground"
+                  >
+                    {t(`cal.weekdayShort.${weekday}` as "cal.weekdayShort.0")}
                   </span>
-                </Button>
-              ))}
+                ))}
+              </div>
+              <div className="grid grid-cols-7 gap-y-1">
+                {days.map((day) => {
+                  const count = occurrences.filter((o) => onDay(o, day)).length;
+                  const isCurrentMonth = day.slice(0, 7) === date.slice(0, 7);
+                  const isSelected = day === date;
+                  return (
+                    <Button
+                      key={day}
+                      variant="soft"
+                      aria-pressed={isSelected}
+                      aria-label={localizedDate(day, lang, {
+                        day: "numeric",
+                        month: "long",
+                        year: "numeric",
+                      })}
+                      onClick={() => {
+                        setDate(day);
+                      }}
+                      className={cn(
+                        "min-h-12 min-w-0 flex-col gap-1 rounded-2xl px-0 text-sm",
+                        isSelected
+                          ? "bg-forest text-primary-foreground shadow-soft"
+                          : "bg-transparent text-ink",
+                        !isCurrentMonth && "opacity-40",
+                      )}
+                    >
+                      <span>{Number(day.slice(-2))}</span>
+                      <span className="flex h-1.5 items-center gap-0.5">
+                        {Array.from({ length: Math.min(count, 3) }, (_, dotIdx) => (
+                          <span
+                            key={dotIdx}
+                            className={cn(
+                              "size-1 rounded-full",
+                              isSelected ? "bg-primary-foreground" : "bg-accent",
+                            )}
+                          />
+                        ))}
+                      </span>
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
           )}
-          {occurrences.length === 0 && (
-            <p className="py-8 text-sm text-muted-foreground">{t("m2.emptyCalendar")}</p>
-          )}
-          {view === "agenda"
-            ? occurrences.map((o) => (
+
+          {occurrences.length === 0 ? (
+            <div className="rounded-3xl bg-white p-6 text-center shadow-soft">
+              <p className="text-sm font-medium text-muted-foreground">{t("m2.emptyCalendar")}</p>
+            </div>
+          ) : view === "agenda" ? (
+            <div className="space-y-4">
+              {occurrences.map((o) => (
                 <div key={o.key}>
-                  <p className="mt-4 text-xs font-semibold text-muted-foreground">
+                  <p className="mb-1.5 px-1 text-xs font-bold capitalize text-muted-foreground">
                     {localizedDate(o.event.all_day ? o.date : dayInZone(o.start, zone), lang, {
                       day: "numeric",
                       month: "short",
                       weekday: "short",
                     })}
                   </p>
-                  <OccurrenceRow occurrence={o} zone={zone} onClick={() => setSelected(o.key)} />
-                </div>
-              ))
-            : days
-                .filter((day) => view !== "month" || day === date)
-                .map((day) => (
-                  <div key={day}>
-                    <h2 className="mt-5 text-sm font-bold text-forest">
-                      {localizedDate(day, lang, {
-                        weekday: "short",
-                        day: "numeric",
-                        month: "short",
-                      })}
-                    </h2>
-                    {occurrences
-                      .filter((o) => onDay(o, day))
-                      .map((o) => (
-                        <OccurrenceRow
-                          key={`${o.key}:${day}`}
-                          occurrence={o}
-                          zone={zone}
-                          onClick={() => setSelected(o.key)}
-                        />
-                      ))}
+                  <div className="rounded-3xl bg-white px-4 shadow-soft">
+                    <OccurrenceRow occurrence={o} zone={zone} onClick={() => setSelected(o.key)} />
                   </div>
-                ))}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {days
+                .filter((day) => view !== "month" || day === date)
+                .map((day) => {
+                  const dayItems = occurrences.filter((o) => onDay(o, day));
+                  if (view === "week" && dayItems.length === 0) return null;
+                  return (
+                    <div key={day}>
+                      <h2 className="mb-2 px-1 text-sm font-bold capitalize text-ink">
+                        {localizedDate(day, lang, {
+                          weekday: "long",
+                          day: "numeric",
+                          month: "short",
+                        })}
+                      </h2>
+                      {dayItems.length === 0 ? (
+                        <div className="rounded-3xl bg-white p-4 text-sm text-muted-foreground shadow-soft">
+                          {t("m2.emptyCalendar")}
+                        </div>
+                      ) : (
+                        <div className="rounded-3xl bg-white px-4 shadow-soft">
+                          {dayItems.map((o) => (
+                            <OccurrenceRow
+                              key={`${o.key}:${day}`}
+                              occurrence={o}
+                              zone={zone}
+                              onClick={() => setSelected(o.key)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+
           {query.hasNextPage && (
             <Button
               variant="soft"
-              className="my-5"
+              className="my-5 w-full"
               disabled={query.isFetchingNextPage}
               onClick={() => void query.fetchNextPage()}
             >
               {t("m2.more")}
             </Button>
           )}
-        </>
+        </div>
       )}
-      {add && <QuickAdd account={account} date={date} onClose={() => setAdd(false)} />}{" "}
+
+      {add && <QuickAdd account={account} date={date} onClose={() => setAdd(false)} />}
       {chosen && loaded && (
         <EventDetails
           account={account}

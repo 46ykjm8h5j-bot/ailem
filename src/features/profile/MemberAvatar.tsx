@@ -11,6 +11,7 @@ export interface MemberAvatarProps {
   className?: string;
   withEditBadge?: boolean;
   onEditClick?: () => void;
+  editLabel?: string;
   showRing?: boolean;
 }
 
@@ -50,6 +51,7 @@ export function MemberAvatar({
   className,
   withEditBadge = false,
   onEditClick,
+  editLabel,
   showRing = true,
 }: MemberAvatarProps) {
   const chosenColor =
@@ -121,7 +123,7 @@ export function MemberAvatar({
             }
           : undefined
       }
-      aria-label={onEditClick ? `Edit photo for ${name}` : undefined}
+      aria-label={onEditClick ? (editLabel ?? name) : undefined}
     >
       <div
         className="h-full w-full overflow-hidden rounded-full shadow-soft"

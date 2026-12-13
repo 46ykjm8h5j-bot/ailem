@@ -12,8 +12,8 @@ export function SafetyView({ onGotIt }: SafetyViewProps) {
 
   const items = [
     { sticker: "check", title: "Gəldim / Çatdım", text: "Tək toxunuşla ailənizə sağ-salamat çatdığınızı bildirin." },
-    { sticker: "hug", title: "Sürətli pinlər", text: "Birbirinizə isti stikerlər və səsli qısa pinlər göndərin." },
-    { sticker: "pin", title: "SOS xəbərdarlığı", text: "Təcili vəziyyətdə ailə üzvlərinizə ani siqnal göndərin." },
+    { sticker: "pin", title: "Sürətli pinlər", text: "Birbirinizə isti stikerlər və səsli qısa pinlər göndərin." },
+    { sticker: "phone", title: "SOS xəbərdarlığı", text: "Təcili vəziyyətdə ailə üzvlərinizə ani siqnal göndərin." },
   ];
 
   return (

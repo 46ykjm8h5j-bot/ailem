@@ -161,7 +161,7 @@ export function EmergencyContacts({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Məs. Əli Məmmədov"
+                placeholder={t("profile.emergency.namePlaceholder")}
                 className="mt-1 flex h-11 w-full rounded-xl bg-card px-3 text-sm text-ink outline-none ring-1 ring-border focus:ring-2 focus:ring-forest"
               />
             </div>
@@ -178,7 +178,7 @@ export function EmergencyContacts({
                 type="text"
                 value={relationship}
                 onChange={(e) => setRelationship(e.target.value)}
-                placeholder="Məs. Əmi, Xala, Qonşu"
+                placeholder={t("profile.emergency.relPlaceholder")}
                 className="mt-1 flex h-11 w-full rounded-xl bg-card px-3 text-sm text-ink outline-none ring-1 ring-border focus:ring-2 focus:ring-forest"
               />
             </div>

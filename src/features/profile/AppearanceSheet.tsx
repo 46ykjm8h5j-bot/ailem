@@ -44,19 +44,19 @@ export function AppearanceSheet({
       id: "system" as const,
       label: t("profile.appearance.system"),
       icon: Laptop,
-      desc: "Matches your device settings",
+      desc: t("real.profile.appearance.systemDesc"),
     },
     {
       id: "light" as const,
       label: t("profile.appearance.light"),
       icon: Sun,
-      desc: "Classic mint-white atmosphere",
+      desc: t("real.profile.appearance.lightDesc"),
     },
     {
       id: "dark" as const,
       label: t("profile.appearance.dark"),
       icon: Moon,
-      desc: "Warm dark green contrast",
+      desc: t("real.profile.appearance.darkDesc"),
     },
   ];
 

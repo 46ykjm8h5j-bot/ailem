@@ -170,9 +170,104 @@ service cloud.firestore {
         && data.updated_at is timestamp;
     }
 
+    function memberDocPath(familyId, memberId) {
+      return /databases/$(database)/documents/families/$(familyId)/members/$(memberId);
+    }
+
+    function memberAvatarPath(familyId, memberId) {
+      return /databases/$(database)/documents/families/$(familyId)/memberAvatars/$(memberId);
+    }
+
+    function isValidMapColor(val) {
+      return val in ['mint', 'sky', 'coral', 'amber', 'forest', 'rose'];
+    }
+
+    function isValidStickerKey(val) {
+      return val in [
+        'briefcase',
+        'burger',
+        'car',
+        'check',
+        'cloche',
+        'clover',
+        'footprints',
+        'ghost',
+        'heart',
+        'hourglass',
+        'house',
+        'hug',
+        'miss_you',
+        'party',
+        'phone',
+        'pin',
+        'question_face',
+        'school',
+        'sleep',
+        'snowman',
+        'sprout',
+        'thank_you',
+        'turtle',
+        'wave',
+        'well_done'
+      ];
+    }
+
+    function isValidMemberAvatarField(avatar) {
+      return avatar is map
+        && avatar.keys().hasAll(['kind'])
+        && avatar.keys().hasOnly(['kind', 'sticker', 'color', 'photo_version'])
+        && (avatar.kind in ['initials', 'sticker', 'photo'])
+        && (avatar.get('color', null) == null || isValidMapColor(avatar.color))
+        && (
+          (
+            avatar.kind == 'sticker'
+            && ('sticker' in avatar)
+            && isValidStickerKey(avatar.sticker)
+            && avatar.get('photo_version', null) == null
+          )
+          || (
+            avatar.kind == 'photo'
+            && avatar.get('sticker', null) == null
+            && ('photo_version' in avatar)
+            && avatar.photo_version is int
+            && avatar.photo_version >= 1
+            && avatar.photo_version <= 1000000
+          )
+          || (
+            avatar.kind == 'initials'
+            && avatar.get('sticker', null) == null
+            && avatar.get('photo_version', null) == null
+          )
+        );
+    }
+
+    function isValidMemberAvatarDoc(data, memberId) {
+      return data.keys().hasAll(['memberId', 'dataUrl', 'width', 'version', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'dataUrl', 'width', 'version', 'updatedAt'])
+        && data.memberId == memberId
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 24
+        && data.dataUrl.size() <= 120000
+        && data.dataUrl[0:23] == 'data:image/jpeg;base64,'
+        && data.width is int
+        && data.width == 256
+        && data.version is int
+        && data.version >= 1
+        && data.version <= 1000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberContact(data, memberId) {
+      return data.keys().hasAll(['memberId', 'phone', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'phone', 'updatedAt'])
+        && data.memberId == memberId
+        && (data.phone == null || isValidPhone(data.phone))
+        && data.updatedAt is timestamp;
+    }
+
     function isValidMember(data, familyId, memberId) {
       return data.keys().hasAll(['id', 'family_id', 'display_name', 'role', 'status', 'created_at', 'updated_at'])
-        && data.keys().hasOnly(['id', 'family_id', 'user_id', 'display_name', 'role', 'status', 'relationship', 'joined_at', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'user_id', 'display_name', 'role', 'status', 'relationship', 'joined_at', 'nickname', 'about', 'map_color', 'avatar', 'created_at', 'updated_at'])
         && data.id == memberId
         && data.family_id == familyId
         && (data.get('user_id', null) == null || isValidId(data.user_id))
@@ -181,6 +276,10 @@ service cloud.firestore {
         && (data.status in ['invited', 'active', 'removed'])
         && isOptString(data.get('relationship', null), 80)
         && (data.get('joined_at', null) == null || data.joined_at is timestamp)
+        && isOptString(data.get('nickname', null), 20)
+        && isOptString(data.get('about', null), 80)
+        && (data.get('map_color', null) == null || isValidMapColor(data.map_color))
+        && (data.get('avatar', null) == null || isValidMemberAvatarField(data.avatar))
         && data.created_at is timestamp
         && data.updated_at is timestamp;
     }
@@ -1447,12 +1546,26 @@ service cloud.firestore {
               && onlyChangedFields(['status', 'updated_at'])
               && request.resource.data.status == 'removed'
             )
-            // Member updates own display_name snapshot when updating profile
+            // Member updates own profile fields (display_name, nickname, about, map_color, avatar)
             || (
               isFamilyMember(familyId)
               && resource.data.user_id == request.auth.uid
-              && unchangedFields(['role'])
-              && onlyChangedFields(['display_name', 'updated_at'])
+              && memberId == myMemberId(familyId)
+              && unchangedFields(['role', 'status', 'user_id', 'relationship', 'joined_at'])
+              && onlyChangedFields(['display_name', 'nickname', 'about', 'map_color', 'avatar', 'updated_at'])
+              && (
+                request.resource.data.get('avatar', null) == null
+                || request.resource.data.avatar.kind != 'photo'
+                || (
+                  existsAfter(memberAvatarPath(familyId, memberId))
+                  && getAfter(memberAvatarPath(familyId, memberId)).data.memberId == memberId
+                  && getAfter(memberAvatarPath(familyId, memberId)).data.version == request.resource.data.avatar.photo_version
+                  && (
+                    !('avatar' in request.resource.data.diff(resource.data).affectedKeys())
+                    || getAfter(memberAvatarPath(familyId, memberId)).data.updatedAt == request.time
+                  )
+                )
+              )
             )
           );
 
@@ -2775,6 +2888,86 @@ service cloud.firestore {
           )
           && isValidEmergencyInfo(request.resource.data, memberId)
           && request.resource.data.updatedBy == myMemberId(familyId)
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && (
+            memberId == myMemberId(familyId)
+            || isFamilyOwner(familyId)
+            || isGuardianOf(familyId, memberId)
+          );
+      }
+
+      // -----------------------------------------------------------------------
+      // Member Avatars (/families/{familyId}/memberAvatars/{memberId})
+      // 256x256 JPEG data-URL avatar stored outside members/{memberId} to avoid
+      // loading binary payloads in list queries. Strictly coupled with member.avatar.
+      // -----------------------------------------------------------------------
+      match /memberAvatars/{memberId} {
+        allow get: if isFamilyMember(familyId) && isValidId(memberId);
+        allow list: if false;
+
+        allow create: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidMemberAvatarDoc(request.resource.data, memberId)
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(memberDocPath(familyId, memberId))
+          && getAfter(memberDocPath(familyId, memberId)).data.get('avatar', null) != null
+          && getAfter(memberDocPath(familyId, memberId)).data.avatar.kind == 'photo'
+          && getAfter(memberDocPath(familyId, memberId)).data.avatar.photo_version == request.resource.data.version;
+
+        allow update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && isValidMemberAvatarDoc(request.resource.data, memberId)
+          && unchangedFields(['memberId'])
+          && request.resource.data.version == resource.data.version + 1
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(memberDocPath(familyId, memberId))
+          && getAfter(memberDocPath(familyId, memberId)).data.get('avatar', null) != null
+          && getAfter(memberDocPath(familyId, memberId)).data.avatar.kind == 'photo'
+          && getAfter(memberDocPath(familyId, memberId)).data.avatar.photo_version == request.resource.data.version;
+
+        allow delete: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && memberId == myMemberId(familyId)
+          && (
+            !existsAfter(memberDocPath(familyId, memberId))
+            || getAfter(memberDocPath(familyId, memberId)).data.get('avatar', null) == null
+            || getAfter(memberDocPath(familyId, memberId)).data.avatar.kind != 'photo'
+          );
+      }
+
+      // -----------------------------------------------------------------------
+      // Member Contacts (/families/{familyId}/memberContacts/{memberId})
+      // Privacy-scoped phone numbers: children/teens can only read own phone or
+      // adult/owner phones; never another child's or teen's phone.
+      // -----------------------------------------------------------------------
+      match /memberContacts/{memberId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && (
+            memberId == myMemberId(familyId)
+            || isFamilyAdult(familyId)
+            || (
+              exists(memberDocPath(familyId, memberId))
+              && get(memberDocPath(familyId, memberId)).data.status == 'active'
+              && (get(memberDocPath(familyId, memberId)).data.role in ['owner', 'adult'])
+            )
+          );
+
+        allow list: if isFamilyAdult(familyId);
+
+        allow create, update: if isFamilyMember(familyId)
+          && isValidId(memberId)
+          && (
+            memberId == myMemberId(familyId)
+            || isFamilyOwner(familyId)
+            || isGuardianOf(familyId, memberId)
+          )
+          && isValidMemberContact(request.resource.data, memberId)
           && request.resource.data.updatedAt == request.time;
 
         allow delete: if isFamilyMember(familyId)

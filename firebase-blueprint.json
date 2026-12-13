@@ -86,6 +86,54 @@
         "status": { "type": "string", "enum": ["invited", "active", "removed"] },
         "relationship": { "type": "string", "maxLength": 80 },
         "joined_at": { "type": "string", "format": "date-time" },
+        "nickname": { "type": "string", "maxLength": 20 },
+        "about": { "type": "string", "maxLength": 80 },
+        "map_color": {
+          "type": "string",
+          "enum": ["mint", "sky", "coral", "amber", "forest", "rose"]
+        },
+        "avatar": {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "enum": ["initials", "sticker", "photo"] },
+            "sticker": {
+              "type": "string",
+              "enum": [
+                "briefcase",
+                "burger",
+                "car",
+                "check",
+                "cloche",
+                "clover",
+                "footprints",
+                "ghost",
+                "heart",
+                "hourglass",
+                "house",
+                "hug",
+                "miss_you",
+                "party",
+                "phone",
+                "pin",
+                "question_face",
+                "school",
+                "sleep",
+                "snowman",
+                "sprout",
+                "thank_you",
+                "turtle",
+                "wave",
+                "well_done"
+              ]
+            },
+            "color": {
+              "type": "string",
+              "enum": ["mint", "sky", "coral", "amber", "forest", "rose"]
+            },
+            "photo_version": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+          },
+          "required": ["kind"]
+        },
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       },
@@ -1038,6 +1086,30 @@
         "updatedBy",
         "updatedAt"
       ]
+    },
+    "MemberAvatar": {
+      "title": "MemberAvatar",
+      "description": "Member 256x256 JPEG data-URL avatar stored outside the member document for lazy get-only reads.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dataUrl": { "type": "string", "minLength": 24, "maxLength": 120000 },
+        "width": { "type": "integer", "minimum": 256, "maximum": 256 },
+        "version": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "dataUrl", "width", "version", "updatedAt"]
+    },
+    "MemberContact": {
+      "title": "MemberContact",
+      "description": "Privacy-scoped member phone number document.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 30, "pattern": "^[+0-9()\\-\\s]{3,30}$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "phone", "updatedAt"]
     }
   },
   "firestore": {
@@ -1200,6 +1272,14 @@
     "/families/{familyId}/emergencyInfo/{memberId}": {
       "schema": { "$ref": "#/entities/EmergencyInfo" },
       "description": "Optional private emergency/medical info cards."
+    },
+    "/families/{familyId}/memberAvatars/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberAvatar" },
+      "description": "256x256 JPEG data-URL profile photos, fetched lazily by memberId."
+    },
+    "/families/{familyId}/memberContacts/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberContact" },
+      "description": "Privacy-scoped member phone numbers."
     }
   }
 }

@@ -80,14 +80,14 @@ export function InviteView({
   return (
     <div className="flex min-h-full flex-1 flex-col pb-10">
       <div className="mb-6 flex items-center gap-3">
-        <div className="flex size-14 items-center justify-center rounded-2xl bg-mint text-forest shadow-soft">
-          <Sticker name="hug" size={32} />
+        <div className="flex size-14 shrink-0 items-center justify-center rounded-2xl bg-mint text-forest shadow-soft">
+          <Sticker name="heart" size={32} />
         </div>
-        <div>
-          <h1 className="text-[26px] font-extrabold tracking-tight text-ink">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-[24px] font-extrabold tracking-tight text-ink truncate">
             {t("ob.s.invite")}
           </h1>
-          <p className="text-sm text-muted-foreground">{t("ob.s.inviteHint")}</p>
+          <p className="text-sm text-muted-foreground truncate">{t("ob.s.inviteHint")}</p>
         </div>
       </div>
 
@@ -123,7 +123,7 @@ export function InviteView({
               type="text"
               required
               value={name}
-              placeholder="Məsələn, Leyla"
+              placeholder={t("ob.invite.namePlaceholder")}
               onChange={(e) => setName(e.target.value)}
               className="h-14 w-full rounded-2xl bg-white pl-12 pr-4 text-[15px] font-medium text-ink outline-none focus:ring-2 focus:ring-accent"
             />
@@ -165,7 +165,7 @@ export function InviteView({
           <input
             type="text"
             value={relationship}
-            placeholder="Məsələn, Həyat yoldaşı, Qızım"
+            placeholder={t("ob.invite.relPlaceholder")}
             onChange={(e) => setRelationship(e.target.value)}
             className="h-12 w-full rounded-2xl bg-white px-4 text-[15px] font-medium text-ink outline-none focus:ring-2 focus:ring-accent"
           />

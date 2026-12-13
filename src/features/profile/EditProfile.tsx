@@ -265,7 +265,7 @@ export function EditProfile({
                 maxLength={80}
                 value={aboutMe}
                 onChange={(e) => setAboutMe(e.target.value)}
-                placeholder="Məs. Məktəbdə saat 3-ə qədər"
+                placeholder={t("profile.about.placeholder")}
                 aria-describedby="aboutMe-desc"
                 className="flex h-12 w-full rounded-2xl bg-surface px-4 text-sm font-semibold text-ink outline-none ring-1 ring-border focus:ring-2 focus:ring-forest"
               />

@@ -159,7 +159,7 @@ export function JoinView({ onBack, onJoinSuccess, onSimulateLookup }: JoinViewPr
                 type="text"
                 value={code}
                 maxLength={36}
-                placeholder="ABCD-1234..."
+                placeholder={t("ob.join.codePlaceholder")}
                 onChange={(e) => setCode(e.target.value)}
                 className="h-16 w-full rounded-2xl bg-surface pl-12 pr-24 font-mono text-lg font-bold tracking-widest text-ink uppercase outline-none focus:ring-2 focus:ring-accent"
               />

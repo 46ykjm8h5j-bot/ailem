@@ -1,8 +1,6 @@
 import { useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ailem/primitives";
-import { BrandLogo } from "@/components/ailem/BrandLogo";
-import { LanguagePicker } from "@/components/ailem/LanguagePicker";
 import { Sticker } from "@/features/stickers/Sticker";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -32,7 +30,7 @@ export function WelcomeView({ onStart, onSignIn, onJoin, onDemo }: WelcomeViewPr
       bg: "bg-[#edf8f1]",
     },
     {
-      sticker: "well_done",
+      sticker: "check",
       titleKey: "ob.intro.card3.title",
       subKey: "ob.intro.card3.sub",
       bg: "bg-[#f4fbf6]",
@@ -41,13 +39,6 @@ export function WelcomeView({ onStart, onSignIn, onJoin, onDemo }: WelcomeViewPr
 
   return (
     <div className="flex min-h-full flex-1 flex-col justify-between py-4">
-      <div className="flex items-center justify-between">
-        <BrandLogo size={36} />
-        <div className="flex items-center gap-2">
-          <LanguagePicker />
-        </div>
-      </div>
-
       <div className="my-auto flex flex-col items-center py-6 text-center">
         <div className="relative mb-8 flex h-32 w-full max-w-xs items-center justify-center">
           <div className="absolute -left-2 top-2">
@@ -62,16 +53,16 @@ export function WelcomeView({ onStart, onSignIn, onJoin, onDemo }: WelcomeViewPr
           </div>
           <div className="absolute bottom-2 left-10">
             <div className="flex size-12 items-center justify-center rounded-2xl bg-white shadow-soft">
-              <Sticker name="car" size={28} />
+              <Sticker name="pin" size={28} />
             </div>
           </div>
           <div className="absolute -bottom-2 right-12">
             <div className="flex size-14 items-center justify-center rounded-3xl bg-white shadow-soft">
-              <Sticker name="hug" size={32} />
+              <Sticker name="heart" size={32} />
             </div>
           </div>
           <div className="flex size-20 items-center justify-center rounded-[32px] bg-forest text-white shadow-soft">
-            <Sticker name="clover" size={44} />
+            <Sticker name="heart" size={44} />
           </div>
         </div>
 

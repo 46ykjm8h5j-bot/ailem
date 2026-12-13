@@ -52,6 +52,16 @@ export interface FamilyRow {
   updated_at: string;
 }
 
+export type MemberMapColor = "mint" | "sky" | "coral" | "amber" | "forest" | "rose";
+export type MemberAvatarKind = "initials" | "sticker" | "photo";
+
+export interface MemberAvatarField {
+  kind: MemberAvatarKind;
+  sticker?: string | null;
+  color?: MemberMapColor | null;
+  photo_version?: number | null;
+}
+
 export interface MemberRow {
   id: string;
   family_id: string;
@@ -61,8 +71,26 @@ export interface MemberRow {
   status: MemberStatus;
   relationship: string | null;
   joined_at: string | null;
+  nickname?: string | null;
+  about?: string | null;
+  map_color?: MemberMapColor | null;
+  avatar?: MemberAvatarField | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface MemberAvatarRow {
+  memberId: string;
+  dataUrl: string;
+  width: 256;
+  version: number;
+  updatedAt: string;
+}
+
+export interface MemberContactRow {
+  memberId: string;
+  phone: string | null;
+  updatedAt: string;
 }
 
 export interface MemberIndexRow {
