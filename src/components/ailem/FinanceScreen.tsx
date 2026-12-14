@@ -1,18 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  ChevronLeft,
-  ChevronRight,
-  Ellipsis,
-  Lock,
-  Plus,
-  RefreshCw,
-  Users,
-} from "lucide-react";
+import { Ellipsis, Lock, Plus, RefreshCw, Users } from "lucide-react";
 import { useT } from "@/i18n";
-import { localizedDate } from "@/lib/calendar";
+import { FinanceMonth, FinanceMonthPicker } from "./FinanceMonth";
 import {
   financeInitialMonth,
   financeLargeMinor,
@@ -24,15 +14,9 @@ import {
 import { cn } from "@/lib/utils";
 import { showGuardianPreview, type PreviewRole } from "@/lib/previewRoles";
 import { GuardianFinance } from "./GuardianFinance";
-import { Button, IconButton, SegmentedControl, Skeleton } from "./primitives";
-import { MoneyAmount } from "./MoneyAmount";
-import { FinanceSample } from "./FinanceUI";
-import {
-  FinanceAddSheet,
-  FinanceBillDetails,
-  FinanceMonthPicker,
-  FinancePreviewMenu,
-} from "./FinanceSheets";
+import { IconButton, SegmentedControl, Skeleton } from "./primitives";
+
+import { FinanceAddSheet, FinanceBillDetails, FinancePreviewMenu } from "./FinanceSheets";
 import {
   FinanceBills,
   FinanceBreakdown,
@@ -44,7 +28,7 @@ import {
 
 type FinanceSheetKind = "preview" | "month" | "add" | null;
 export function FinanceScreen({ active, role = "adult" }: { active: boolean; role?: PreviewRole }) {
-  const { t, lang } = useT();
+  const { t } = useT();
   const [scope, setScope] = useState<FinanceScope>("personal");
   const [month, setMonth] = useState(financeInitialMonth);
   const [sheet, setSheet] = useState<FinanceSheetKind>(null);
@@ -171,58 +155,19 @@ export function FinanceScreen({ active, role = "adult" }: { active: boolean; rol
         </div>
       ) : (
         <div key={`finance-content-${scope}`} className="scope-in">
-          <section className="pt-2">
-            <div className="flex items-center justify-between gap-2">
-              <IconButton
-                icon={ChevronLeft}
-                label={t("fin.prev")}
-                onClick={() => moveMonth(-1)}
-                disabled={month === financeMonths[0]}
-                className="bg-transparent shadow-none"
-              />
-              <Button
-                variant="soft"
-                aria-label={t("fin.month")}
-                onClick={() => setSheet("month")}
-                className="min-w-0 bg-transparent px-2 text-xs capitalize text-ink"
-              >
-                {localizedDate(`${month}-01`, lang, { month: "long", year: "numeric" })}
-              </Button>
-              <IconButton
-                icon={ChevronRight}
-                label={t("fin.next")}
-                onClick={() => moveMonth(1)}
-                disabled={month === financeMonths.at(-1)}
-                className="bg-transparent shadow-none"
-              />
-            </div>
-            <div className="mt-4 flex items-center justify-between">
-              <p className="text-xs font-semibold text-muted-foreground">{t("fin.balance")}</p>
-              <FinanceSample />
-            </div>
-            <MoneyAmount
-              amount={large ? financeLargeMinor : data.balance}
-              size="hero"
-              marker="hero"
-              className="mt-3 text-ink"
-            />
-            <div className="mt-6 grid grid-cols-2 divide-x divide-hairline">
-              <div className="min-w-0 pr-4">
-                <p className="mb-2 flex items-center gap-1 text-xs text-muted-foreground">
-                  <ArrowDownLeft className="size-4 text-forest" aria-hidden />
-                  {t("fin.income")}
-                </p>
-                <MoneyAmount amount={data.income} size="medium" className="text-forest" />
-              </div>
-              <div className="min-w-0 pl-4">
-                <p className="mb-2 flex items-center gap-1 text-xs text-muted-foreground">
-                  <ArrowUpRight className="size-4" aria-hidden />
-                  {t("fin.expenses")}
-                </p>
-                <MoneyAmount amount={data.expenses} size="medium" className="text-ink" />
-              </div>
-            </div>
-          </section>
+          <FinanceMonth
+            preview
+            month={month}
+            onPick={() => setSheet("month")}
+            moveMonth={moveMonth}
+            previousDisabled={month === financeMonths[0]}
+            nextDisabled={month === financeMonths.at(-1)}
+            figures={{
+              balance: large ? financeLargeMinor : data.balance,
+              income: data.income,
+              expenses: data.expenses,
+            }}
+          />
           <FinanceBudgets data={data} />
           {showGuardianPreview(role, scope) && active && <GuardianFinance />}
           <FinanceBills
@@ -276,7 +221,13 @@ export function FinanceScreen({ active, role = "adult" }: { active: boolean; rol
         <FinancePreviewMenu large={large} onLarge={setLarge} onClose={() => setSheet(null)} />
       )}
       {sheet === "month" && (
-        <FinanceMonthPicker month={month} onMonth={setMonth} onClose={() => setSheet(null)} />
+        <FinanceMonthPicker
+          preview
+          months={financeMonths}
+          month={month}
+          onMonth={setMonth}
+          onClose={() => setSheet(null)}
+        />
       )}
       {sheet === "add" && (
         <FinanceAddSheet

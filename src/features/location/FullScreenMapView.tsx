@@ -630,6 +630,15 @@ export function FullScreenMapView({
     const now = Date.now();
     let newestFreshDeadline = 0;
 
+    for (const id of lastMemberFixKeyRef.current.keys()) {
+      if (!enrichedMembers.some((m) => m.id === id && m.lat !== null && m.lng !== null)) {
+        lastMemberFixKeyRef.current.delete(id);
+        memberFixHistoryRef.current.delete(id);
+        freshUntilRef.current.delete(id);
+        addressCacheRef.current.clear();
+        savedCameraRef.current = null;
+      }
+    }
     for (const m of enrichedMembers) {
       const state = memberVisualState(m, serverNowMs);
       if (state === "live" && m.lat !== null && m.lng !== null && m.updatedAt) {

@@ -32,8 +32,9 @@ import {
 } from "@/features/location/PingUI";
 import { useFamilyPings } from "@/features/location/useFamilyPings";
 import { RealAiScreen } from "@/features/ayla/RealAiScreen";
+import { AylaBoundary } from "@/features/ayla/AylaBoundary";
 import { fetchAylaYouthEnabled } from "@/features/ayla/chat";
-import { AdultMoneyScreen } from "@/features/money/AdultMoneyScreen";
+import { AccountFinance } from "@/features/money/AccountFinance";
 import { ChildMoneyScreen } from "@/features/money/ChildMoneyScreen";
 import { usePendingMoneyRequestsCount } from "@/features/money/api";
 import {
@@ -63,6 +64,7 @@ export function AccountApp() {
     [mapMounted, setMapMounted] = useState(false),
     [aiMounted, setAiMounted] = useState(false),
     [financeMounted, setFinanceMounted] = useState(false),
+    [guardianOpen, setGuardianOpen] = useState(false),
     [childMoneyOpen, setChildMoneyOpen] = useState(false),
     [mySpeedMps, setMySpeedMps] = useState<number | null>(null),
     [replyBusy, setReplyBusy] = useState(false),
@@ -95,14 +97,10 @@ export function AccountApp() {
     enabled: Boolean(account.family && account.profile && youth),
     staleTime: 60_000,
   });
-  const canUseAi = !youth || (aylaConfigQuery.data ?? true);
+  const canUseAi = !youth || (aylaConfigQuery.data ?? false);
   useEffect(() => {
     if (!canUseAi && tab === "ai") setTab("home");
   }, [canUseAi, tab]);
-  const pendingMoneyCount = usePendingMoneyRequestsCount(
-    account.family?.id ?? "",
-    Boolean(account.family?.id && isAdult),
-  );
   const pings = useFamilyPings({
     familyId: account.family?.id ?? "",
     memberId: account.membership?.id ?? "",
@@ -119,6 +117,7 @@ export function AccountApp() {
     myMemberId: account.membership?.id ?? "",
     myRole: account.membership?.role ?? "child",
     guardians: safetyCtx.guardians,
+    members: account.members,
     enabled: Boolean(account.family?.id && account.membership?.id),
   });
   const guardianChildIds = useMemo(
@@ -128,6 +127,21 @@ export function AccountApp() {
         .map((g) => g.child_member_id),
     [safetyCtx.guardians, account.membership?.id],
   );
+  const financeIds = useMemo(
+    () =>
+      isAdult
+        ? account.members
+            .filter(
+              (m) =>
+                m.status === "active" &&
+                (m.role === "child" || m.role === "teen") &&
+                guardianChildIds.includes(m.id),
+            )
+            .map((m) => m.id)
+        : [],
+    [isAdult, account.members, guardianChildIds],
+  );
+  const pendingMoneyCount = usePendingMoneyRequestsCount(account.family?.id ?? "", financeIds);
   const messagesState = useFamilyMessages({
     familyId: account.family?.id ?? "",
     memberId: account.membership?.id ?? "",
@@ -348,6 +362,7 @@ export function AccountApp() {
               pendingMoneyCount={pendingMoneyCount}
               onOpenFinance={() => {
                 setFinanceMounted(true);
+                setGuardianOpen(true);
                 setTab("finance");
               }}
               onOpenChildMoney={() => setChildMoneyOpen(true)}
@@ -379,17 +394,38 @@ export function AccountApp() {
           <div hidden={tab !== "calendar"}>{calendarMounted && <Calendar account={account} />}</div>
           <div hidden={tab !== "ai"} className="h-full">
             {aiMounted && (
-              <RealAiScreen
-                account={account}
-                active={tab === "ai"}
-                initialPrompt={aiPromptRequest?.text ?? null}
-                initialPromptNonce={aiPromptRequest?.nonce ?? 0}
-                youthAvailable={canUseAi}
-              />
+              <AylaBoundary
+                key={account.profile.id}
+                message={t("ayla.error.server")}
+                retry={t("ai.retry")}
+              >
+                <RealAiScreen
+                  account={account}
+                  active={tab === "ai"}
+                  initialPrompt={aiPromptRequest?.text ?? null}
+                  initialPromptNonce={aiPromptRequest?.nonce ?? 0}
+                  youthAvailable={canUseAi}
+                />
+              </AylaBoundary>
             )}
           </div>
           <div hidden={tab !== "finance"}>
-            {financeMounted && !youth && <AdultMoneyScreen account={account} />}
+            {financeMounted && isAdult && (
+              <AccountFinance
+                active={tab === "finance"}
+                guardianOpen={guardianOpen}
+                setGuardianOpen={setGuardianOpen}
+                key={JSON.stringify([
+                  account.profile.id,
+                  account.family?.id,
+                  account.membership?.id,
+                  account.membership?.role,
+                  financeIds,
+                ])}
+                childIds={financeIds}
+                account={account}
+              />
+            )}
           </div>
           <div hidden={tab !== "school"}>
             {tab === "school" && youth && (
@@ -486,6 +522,7 @@ export function AccountApp() {
       </div>
       {childMoneyOpen && youth && account.family && account.membership && (
         <ChildMoneyScreen
+          key={JSON.stringify([account.family.id, account.membership.id])}
           familyId={account.family.id}
           childMemberId={account.membership.id}
           onClose={() => setChildMoneyOpen(false)}
@@ -497,7 +534,7 @@ export function AccountApp() {
             open={sosConfirmOpen}
             onClose={() => setSosConfirmOpen(false)}
             familyId={account.family.id}
-            isSharingLocation={safetyCtx.isSharingLocation}
+            isSharingLocation={!youth && safetyCtx.isSharingLocation}
             onSent={() => setActiveSosOpen(true)}
           />
           <ActiveSosSheet
@@ -514,8 +551,8 @@ export function AccountApp() {
             open={checkInOpen}
             onClose={() => setCheckInOpen(false)}
             familyId={account.family.id}
-            places={safetyCtx.places}
-            isSharingLocation={safetyCtx.isSharingLocation}
+            places={youth ? [] : safetyCtx.places}
+            isSharingLocation={!youth && safetyCtx.isSharingLocation}
           />
           <RealInboxSheet
             open={alertsOpen}

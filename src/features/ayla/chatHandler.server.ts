@@ -1,10 +1,16 @@
-import { GoogleGenAI, ThinkingLevel, Type, type FunctionDeclaration } from "@google/genai";
+import { geminiProvider } from "./gemini.server";
+import { routeChat, recordUsage } from "./routing.server";
+import type { AylaProvider, AylaUsageMetadata } from "./provider.server";
+export type { AylaStreamChunk, AylaUsageMetadata } from "./provider.server";
+export { formatAylaUsageLog } from "./routing.server";
 import { z } from "zod";
-import type { AylaProposal, EventCategory, FamilyRole, Lang } from "@/integrations/firebase/types";
+import type { AylaProposal, EventCategory, Lang } from "@/integrations/firebase/types";
 import { addDate, localToUTC } from "@/features/organizer/time";
 import { categories } from "@/features/organizer/schemas";
 import {
   AYLA_MAX_HISTORY_TURNS,
+  AYLA_MESSAGE_MAX,
+  AYLA_REPLY_MAX,
   getAylaGeminiApiKey,
   getAylaGeminiModel,
   isAylaYouthEnabled,
@@ -25,95 +31,18 @@ import {
 } from "./safety";
 
 const requestSchema = z.object({
-  message: z.string().trim().min(1).max(2000),
+  message: z.string().trim().min(1).max(AYLA_MESSAGE_MAX),
   language: z.enum(["az", "en", "ru", "tr"]).optional(),
   history: z
     .array(
-      z.object({
-        role: z.enum(["user", "assistant"]),
-        text: z.string().max(1500),
-      }),
+      z.discriminatedUnion("role", [
+        z.object({ role: z.literal("user"), text: z.string().max(AYLA_MESSAGE_MAX) }),
+        z.object({ role: z.literal("assistant"), text: z.string().max(AYLA_REPLY_MAX) }),
+      ]),
     )
     .max(AYLA_MAX_HISTORY_TURNS)
     .optional(),
 });
-
-const proposeEventTool: FunctionDeclaration = {
-  name: "propose_event",
-  description:
-    "Propose creating a new calendar event for the user to review and confirm. Does not write until the user taps Confirm.",
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      title: { type: Type.STRING, description: "Short clear event title (1-120 chars)." },
-      date: { type: Type.STRING, description: "Local start date in YYYY-MM-DD format." },
-      end_date: {
-        type: Type.STRING,
-        description: "Optional local end date in YYYY-MM-DD format (defaults to start date).",
-      },
-      start_time: {
-        type: Type.STRING,
-        description: "Optional 24h local start time HH:MM (omit if all_day is true).",
-      },
-      end_time: {
-        type: Type.STRING,
-        description: "Optional 24h local end time HH:MM (defaults to 1 hour after start_time).",
-      },
-      all_day: { type: Type.BOOLEAN, description: "True if it is an all-day event." },
-      category: {
-        type: Type.STRING,
-        description: "One of: sport, school, family, health, home, celebration, work, other.",
-      },
-      visibility: {
-        type: Type.STRING,
-        description: "One of: family, private.",
-      },
-      location_text: { type: Type.STRING, description: "Optional short location label." },
-      description: { type: Type.STRING, description: "Optional short event description." },
-    },
-    required: ["title", "date"],
-  },
-};
-
-const proposeTaskTool: FunctionDeclaration = {
-  name: "propose_task",
-  description:
-    "Propose creating a new task for the user to review and confirm. Does not write until the user taps Confirm.",
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      title: { type: Type.STRING, description: "Short clear task title (1-120 chars)." },
-      notes: { type: Type.STRING, description: "Optional task notes." },
-      due_date: { type: Type.STRING, description: "Optional local due date in YYYY-MM-DD format." },
-      visibility: { type: Type.STRING, description: "One of: family, private." },
-      assigned_member_id: {
-        type: Type.STRING,
-        description: "Optional member id from members list to assign this task to.",
-      },
-    },
-    required: ["title"],
-  },
-};
-
-const proposeGroceryTool: FunctionDeclaration = {
-  name: "propose_grocery_item",
-  description:
-    "Propose adding a grocery item to a family grocery list for review and confirmation. Does not write until the user taps Confirm.",
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      name: { type: Type.STRING, description: "Grocery item name (1-120 chars)." },
-      quantity: { type: Type.STRING, description: "Optional quantity like '2 L' or '1 pack'." },
-      note: { type: Type.STRING, description: "Optional short note." },
-      category: { type: Type.STRING, description: "Optional aisle or item category." },
-      list_id: {
-        type: Type.STRING,
-        description: "Optional active grocery list ID from context.",
-      },
-    },
-    required: ["name"],
-  },
-};
 
 function normalizeDate(raw: unknown, fallback: string): string {
   if (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
@@ -311,55 +240,6 @@ const PROPOSAL_DEFAULT_COPY: Record<Lang, Record<AylaProposal["kind"], string>> 
   },
 };
 
-export interface AylaUsageMetadata {
-  promptTokenCount?: number;
-  candidatesTokenCount?: number;
-  thoughtsTokenCount?: number;
-  thinkingTokenCount?: number;
-}
-
-export interface AylaTokenUsageLog {
-  event: "ayla_gemini_usage";
-  model: string;
-  role: FamilyRole;
-  prompt_tokens: number | null;
-  candidates_tokens: number | null;
-  thinking_tokens: number | null;
-}
-
-/**
- * Formats a single privacy-safe JSON log line for Gemini token accounting.
- * Contains ONLY token counts, model name, and role — never message text, names, or family data.
- */
-export function formatAylaUsageLog(params: {
-  model: string;
-  role: FamilyRole;
-  usageMetadata?: AylaUsageMetadata | null;
-}): string {
-  const meta = params.usageMetadata;
-  const entry: AylaTokenUsageLog = {
-    event: "ayla_gemini_usage",
-    model: params.model,
-    role: params.role,
-    prompt_tokens: typeof meta?.promptTokenCount === "number" ? meta.promptTokenCount : null,
-    candidates_tokens:
-      typeof meta?.candidatesTokenCount === "number" ? meta.candidatesTokenCount : null,
-    thinking_tokens:
-      typeof meta?.thoughtsTokenCount === "number"
-        ? meta.thoughtsTokenCount
-        : typeof meta?.thinkingTokenCount === "number"
-          ? meta.thinkingTokenCount
-          : null,
-  };
-  return JSON.stringify(entry);
-}
-
-export interface AylaStreamChunk {
-  text?: string;
-  functionCalls?: Array<{ name?: string; args?: Record<string, unknown> }>;
-  usageMetadata?: AylaUsageMetadata;
-}
-
 export interface AylaChatDeps {
   getApiKey?: () => string | undefined;
   getModel?: () => string;
@@ -368,13 +248,7 @@ export interface AylaChatDeps {
   loadContext?: typeof loadPermittedAylaContext;
   consumeRateLimit?: typeof verifyAndConsumeAylaRateLimit;
   logUsage?: (jsonLine: string) => void;
-  generateStream?: (params: {
-    apiKey: string;
-    model: string;
-    systemInstruction: string;
-    contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>;
-    allowTools: boolean;
-  }) => Promise<AsyncIterable<AylaStreamChunk>> | AsyncIterable<AylaStreamChunk>;
+  generateStream?: AylaProvider["generateStream"];
 }
 
 function jsonError(status: number, code: string): Response {
@@ -386,40 +260,6 @@ function jsonError(status: number, code: string): Response {
 
 function formatSse(event: string, payload: unknown): Uint8Array {
   return new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
-}
-
-async function defaultGenerateStream(params: {
-  apiKey: string;
-  model: string;
-  systemInstruction: string;
-  contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>;
-  allowTools: boolean;
-}): Promise<AsyncIterable<AylaStreamChunk>> {
-  const ai = new GoogleGenAI({
-    apiKey: params.apiKey,
-    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-  });
-
-  const supportsThinkingLevel = /^gemini-[34]/i.test(params.model);
-  const stream = await ai.models.generateContentStream({
-    model: params.model,
-    contents: params.contents,
-    config: {
-      systemInstruction: params.systemInstruction,
-      ...(supportsThinkingLevel ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
-      ...(params.allowTools
-        ? {
-            tools: [
-              {
-                functionDeclarations: [proposeEventTool, proposeTaskTool, proposeGroceryTool],
-              },
-            ],
-          }
-        : {}),
-    },
-  });
-
-  return stream as unknown as AsyncIterable<AylaStreamChunk>;
 }
 
 export function createAylaConfigHandler(
@@ -449,7 +289,6 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
   const verifyToken = deps.verifyToken ?? verifyFirebaseBearerToken;
   const loadContext = deps.loadContext ?? loadPermittedAylaContext;
   const consumeRateLimit = deps.consumeRateLimit ?? verifyAndConsumeAylaRateLimit;
-  const generateStream = deps.generateStream ?? defaultGenerateStream;
   const logUsage = deps.logUsage ?? ((line: string) => console.info(line));
 
   return async function handleAylaChatRequest(request: Request): Promise<Response> {
@@ -494,11 +333,16 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
       return jsonError(403, "ayla_unavailable_for_role");
     }
 
+    const apiKey = getApiKey();
+    if (!apiKey) {
+      return jsonError(503, "ai_unavailable");
+    }
+
     try {
       await consumeRateLimit({
         familyId: ctx.familyId,
         uid: ctx.uid,
-        date: ctx.todayIso,
+        date: new Date().toISOString().slice(0, 10),
         idToken: authUser.idToken,
       });
     } catch (error) {
@@ -507,11 +351,6 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
       if (msg === "unauthorized") return jsonError(401, "unauthorized");
       if (msg === "forbidden") return jsonError(403, "forbidden");
       return jsonError(500, "server_error");
-    }
-
-    const apiKey = getApiKey();
-    if (!apiKey) {
-      return jsonError(503, "ai_unavailable");
     }
 
     const youthDistress = detectYouthDistress(parsed.data.message, ctx.role);
@@ -571,10 +410,12 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
       parts: [{ text: parsed.data.message }],
     });
 
-    const modelName = getModel();
+    const modelName = routeChat(parsed.data.message, getModel()).model;
+    const generateStream = deps.generateStream ?? geminiProvider(apiKey).generateStream;
 
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
+        let lastUsageMetadata: AylaUsageMetadata | null = null;
         try {
           if (youthDistress) {
             controller.enqueue(
@@ -584,8 +425,7 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
             );
           }
 
-          const geminiStream = await generateStream({
-            apiKey,
+          const chunks = await generateStream({
             model: modelName,
             systemInstruction,
             contents,
@@ -594,9 +434,8 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
 
           let totalText = "";
           let emittedProposal: AylaProposal | null = null;
-          let lastUsageMetadata: AylaUsageMetadata | null = null;
 
-          for await (const chunk of geminiStream) {
+          for await (const chunk of chunks) {
             if (chunk.usageMetadata) {
               lastUsageMetadata = chunk.usageMetadata;
             }
@@ -618,14 +457,6 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
             }
           }
 
-          logUsage(
-            formatAylaUsageLog({
-              model: modelName,
-              role: ctx.role,
-              usageMetadata: lastUsageMetadata,
-            }),
-          );
-
           if (!totalText.trim() && emittedProposal) {
             const fallback = PROPOSAL_DEFAULT_COPY[replyLang][emittedProposal.kind];
             controller.enqueue(formatSse("delta", { text: fallback }));
@@ -637,12 +468,17 @@ export function createAylaChatHandler(deps: AylaChatDeps = {}) {
           }
 
           controller.enqueue(formatSse("done", {}));
-        } catch (err) {
-          console.error("Ayla chat stream error:", err instanceof Error ? err.message : "unknown");
+        } catch {
+          if (request.signal.aborted || controller.desiredSize === null) return;
           controller.enqueue(formatSse("error", { code: "server_error" }));
           controller.enqueue(formatSse("done", {}));
         } finally {
-          controller.close();
+          recordUsage(logUsage, {
+            model: modelName,
+            role: ctx.role,
+            usageMetadata: lastUsageMetadata,
+          });
+          if (controller.desiredSize !== null) controller.close();
         }
       },
     });

@@ -13,9 +13,12 @@
     "build": "NODE_ENV=production vite build && cp .output/public/_shell.html .output/public/index.html",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
+    "preview:map": "node scripts/map-preview.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "vitest run",
+    "test:lifecycle": "firebase emulators:exec --config firebase.lifecycle.json --only auth,firestore --project demo-ailem-lifecycle \"node --test scripts/lifecycle.test.mjs\"",
+    "test:security": "firebase emulators:exec --only firestore --project demo-ailem-baseline \"node scripts/test-security.mjs\"",
     "test:watch": "vitest"
   },
   "overrides": {
@@ -65,6 +68,7 @@
     "embla-carousel-react": "^8.6.0",
     "esbuild": "^0.28.2",
     "firebase": "^13.5.0",
+    "firebase-admin": "13.6.0",
     "input-otp": "^1.4.2",
     "lucide-react": "^0.575.0",
     "maplibre-gl": "^6.20.0",

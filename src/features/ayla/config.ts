@@ -21,11 +21,11 @@ export function getAylaGeminiApiKey(): string | undefined {
 }
 
 export function isAylaYouthEnabled(): boolean {
-  const configured = process.env["AYLA_YOUTH_ENABLED"]?.trim().toLowerCase();
-  if (configured === "false" || configured === "0") return false;
-  return true;
+  return process.env["AYLA_YOUTH_ENABLED"]?.trim().toLowerCase() === "true";
 }
 
+export const AYLA_MESSAGE_MAX = 2000;
+export const AYLA_REPLY_MAX = 12000;
 export const AYLA_USER_DAILY_LIMIT = 30;
 export const AYLA_FAMILY_DAILY_LIMIT = 100;
 export const AYLA_CONTEXT_EVENT_DAYS = 14;

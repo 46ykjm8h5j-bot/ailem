@@ -140,7 +140,7 @@ export type StructuredQueryFilter =
   | {
       fieldFilter: {
         field: { fieldPath: string };
-        op: "EQUAL" | "ARRAY_CONTAINS" | "IN";
+        op: "GREATER_THAN_OR_EQUAL" | "LESS_THAN_OR_EQUAL" | "EQUAL" | "ARRAY_CONTAINS" | "IN";
         value: FirestoreValue;
       };
     }
@@ -155,14 +155,14 @@ export async function firestoreRunQuery(
   parentDocPath: string | null,
   collectionId: string,
   idToken: string,
-  options?: { where?: StructuredQueryFilter; limit?: number },
+  options?: { where?: StructuredQueryFilter; limit?: number | null },
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
   const base = parentDocPath
     ? `${FIRESTORE_BASE}/${parentDocPath}:runQuery`
     : `${FIRESTORE_BASE}:runQuery`;
   const structuredQuery: Record<string, unknown> = {
     from: [{ collectionId }],
-    limit: options?.limit ?? 200,
+    ...(options?.limit === null ? {} : { limit: options?.limit ?? 200 }),
   };
   if (options?.where) {
     structuredQuery["where"] = options.where;
@@ -200,6 +200,7 @@ export async function firestoreCommitUsageIncrement(params: {
   idToken: string;
   currentCount: number;
   existingUpdateTime?: string;
+  counters: Array<{ period: string; count: number; updateTime?: string }>;
 }): Promise<void> {
   const usageId = `${params.uid}_${params.date}`;
   const path = `families/${params.familyId}/aylaUsage/${usageId}`;
@@ -224,17 +225,29 @@ export async function firestoreCommitUsageIncrement(params: {
     updateTransforms: [{ fieldPath: "updated_at", setToServerValue: "REQUEST_TIME" }],
   };
 
+  const counters = params.counters.map(({ period, count, updateTime }) => ({
+    update: {
+      name: docResourceName(`families/${params.familyId}/aylaUsage/${period}`),
+      fields: { count: { integerValue: String(count + 1) }, day: { stringValue: params.date } },
+    },
+    currentDocument: updateTime ? { updateTime } : { exists: false },
+    updateTransforms: [{ fieldPath: "updated_at", setToServerValue: "REQUEST_TIME" }],
+  }));
   const res = await fetch(`${FIRESTORE_BASE}:commit`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${params.idToken}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ writes: [write] }),
+    body: JSON.stringify({ writes: [write, ...counters] }),
     signal: AbortSignal.timeout(6000),
   });
   if (res.status === 401) throw new Error("unauthorized");
   if (res.status === 403) throw new Error("forbidden");
-  if (res.status === 400 || res.status === 409) throw new Error("usage_conflict");
+  if ([400, 409, 412].includes(res.status)) {
+    const body = await res.json().catch(() => null);
+    if (["ABORTED", "ALREADY_EXISTS", "FAILED_PRECONDITION"].includes(body?.error?.status))
+      throw new Error("usage_conflict");
+  }
   if (!res.ok) throw new Error("firestore_error");
 }

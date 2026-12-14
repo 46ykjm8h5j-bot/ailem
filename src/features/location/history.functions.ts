@@ -1,8 +1,8 @@
 import {
   collection,
   doc,
-  getDoc,
-  getDocs,
+  getDocFromServer as getDoc,
+  getDocsFromServer as getDocs,
   limit,
   query,
   where,
@@ -58,7 +58,7 @@ export async function readHistory(
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `profiles/${uid}`);
   }
-  const familyId = profileSnap.exists() ? profileSnap.data()["family_id"] : null;
+  const familyId = profileSnap?.exists() ? profileSnap.data()["family_id"] : null;
   if (typeof familyId !== "string" || !familyId) return { ok: false };
 
   let idxSnap;
@@ -71,9 +71,9 @@ export async function readHistory(
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `families/${familyId}/members/${memberId}`);
   }
-  if (!idxSnap.exists() || idxSnap.data()["status"] !== "active") return { ok: false };
+  if (!idxSnap?.exists() || idxSnap.data()["status"] !== "active") return { ok: false };
   if (
-    !targetMemberSnap.exists() ||
+    !targetMemberSnap?.exists() ||
     targetMemberSnap.data()["status"] !== "active" ||
     !mayEnableLocation(String(targetMemberSnap.data()["role"] ?? ""))
   ) {
@@ -88,19 +88,23 @@ export async function readHistory(
   let placesSnap;
   let tripSnaps;
   try {
-    [placesSnap, tripSnaps] = await Promise.all([
-      getDocs(query(collection(db, "families", familyId, "savedPlaces"), limit(100))),
-      memberId === meId
-        ? Promise.all([getDocs(query(tripsCol, where("member_id", "==", meId), limit(501)))])
-        : Promise.all([
-            getDocs(query(tripsCol, where("audience", "==", "family"), limit(501))),
-            isAdult
-              ? getDocs(query(tripsCol, where("audience", "==", "adults"), limit(501)))
-              : Promise.resolve(null),
-          ]),
-    ]);
+    const filters = [where("member_id", "==", memberId)];
+    if (memberId !== meId) {
+      const setting = (
+        await getDoc(doc(db, "families", familyId, "locationSettings", memberId))
+      ).data();
+      if (!setting || setting["state"] !== "sharing" || !setting["history_enabled"])
+        return { ok: false };
+      filters.push(where("audience", "==", setting["audience"]));
+      if (setting["grant_at"]) filters.push(where("sharing_at", "==", setting["updated_at"]));
+    }
+    placesSnap = await getDocs(
+      query(collection(db, "families", familyId, "savedPlaces"), limit(100)),
+    );
+    tripSnaps = [await getDocs(query(tripsCol, ...filters, limit(501)))];
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `families/${familyId}/trips`);
+    if ((error as { code?: string }).code === "permission-denied") return { ok: false };
+    throw error;
   }
 
   const placeNames = new Map<string, string>(

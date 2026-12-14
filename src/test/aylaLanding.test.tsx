@@ -419,4 +419,67 @@ describe("Ayla Stage 2 — sessions & landing", () => {
     );
     expect(screen.getByText(az["ayla.landing.card.todayTitle"])).toBeTruthy();
   });
+  it("keeps unsaved messages after a refetch and sends the same mixed-language history without replaying the model", async () => {
+    const reply = "Əlbəttə, завтра at five, tamam!";
+    const { qc } = renderAyla();
+    saveAylaMessageMock
+      .mockRejectedValueOnce(Error("denied"))
+      .mockRejectedValueOnce(Error("offline"));
+    sendAylaChatTurnMock.mockImplementationOnce(async (raw) => {
+      (raw as { callbacks: { onDelta: (s: string) => void } }).callbacks.onDelta(reply);
+      return { ok: true as const };
+    });
+    fireEvent.click(screen.getByTestId("ayla-card-today"));
+    await screen.findByText(en["ayla.history.unsaved"]);
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ["ayla", "messages"] });
+    });
+    expect(screen.getByText(reply)).toBeInTheDocument();
+    expect(sendAylaChatTurnMock).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText(en["composer.placeholder"]), {
+      target: { value: "Davay" },
+    });
+    await act(async () => fireEvent.click(screen.getByLabelText(en["composer.send"])));
+    expect(sendAylaChatTurnMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        history: [
+          { role: "user", text: en["ayla.landing.card.todayPrompt"] },
+          { role: "assistant", text: reply },
+        ],
+      }),
+    );
+  });
+
+  it("does not enable an old proposal or claim history was cleared after a partial failure", async () => {
+    const old = makeMsg("old", "assistant", "Old suggestion", Date.now() - 5 * 3600000);
+    old.proposal = {
+      kind: "grocery_item",
+      status: "pending",
+      record_id: "r",
+      data: {
+        name: "Süd",
+        quantity: "",
+        note: "",
+        category: "",
+        list_id: null,
+        list_name: "Groceries",
+        assigned_member_id: null,
+      },
+    };
+    mockSavedMessages.push(old, makeMsg("new", "user", "Today", Date.now()));
+    renderAyla();
+    const rows = await screen.findAllByTestId("ayla-recent-chat-row");
+    fireEvent.click(rows[1]!);
+    expect(screen.getByRole("button", { name: en["ai.action.confirm"] })).toBeDisabled();
+    expect(screen.getByRole("button", { name: en["ai.action.cancel"] })).toBeDisabled();
+    fireEvent.click(screen.getByTestId("ayla-history-btn"));
+    fireEvent.click(await screen.findByText(en["ayla.clearHistory"]));
+    clearAylaHistoryMock.mockRejectedValueOnce(Error("interrupted"));
+    fireEvent.click(screen.getByText(en["acct.confirm"], { selector: "button:enabled" }));
+    await screen.findByText(en["ayla.history.clearFailed"]);
+    expect(screen.queryByText(en["ayla.cleared"])).toBeNull();
+    fireEvent.click(screen.getByText(en["acct.confirm"], { selector: "button:enabled" }));
+    await screen.findByText(en["ayla.cleared"]);
+    expect(clearAylaHistoryMock).toHaveBeenCalledTimes(2);
+  });
 });

@@ -1,3 +1,4 @@
+import type { WriteBatch } from "firebase/firestore";
 import type { User } from "firebase/auth";
 import {
   collection,
@@ -34,6 +35,18 @@ import type {
   ProfileRow,
 } from "@/integrations/firebase/types";
 import { type AccountError, invitationRules } from "./rules";
+
+// A removed guardian cannot leave a last known point behind.
+async function clearWardPoint(
+  batch: WriteBatch,
+  familyId: string,
+  guardian: string,
+  child: string,
+) {
+  const grant = await getDocFromServer(doc(db, "families", familyId, "locationGrants", child));
+  if (grant.data()?.["guardian_id"] === guardian)
+    batch.delete(doc(db, "families", familyId, "memberLocations", child));
+}
 
 const name = z.string().trim().min(1).max(80);
 const idSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
@@ -545,6 +558,22 @@ export async function savePreferences(
   return { ok: true };
 }
 
+// Membership changes and the durable cleanup request are one atomic batch.
+// An unavailable worker leaves the barrier intact for resume-closures.mjs.
+async function runDepartureCleanup(user: User) {
+  try {
+    const token = await user.getIdToken();
+    await fetch("/api/account/lifecycle", {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ action: "finishDeparture" }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    /* The membership commit has succeeded. The server job remains queued. */
+  }
+}
 export async function actOnFamily(input: FamilyAction): Promise<AccountActionResult> {
   const parsed = actionInput.safeParse(input);
   if (!parsed.success) return { ok: false, error: "invalidName" };
@@ -803,7 +832,8 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
 
     case "assign": {
       if (!profile.family_id) return { ok: false, error: "forbidden" };
-      if (data.guardianId === data.childId) return { ok: false, error: "forbidden" };
+      if (data.guardianId === data.childId || data.guardianId === uid)
+        return { ok: false, error: "forbidden" };
       const assignmentId = `${data.guardianId}_${data.childId}`;
       const path = `families/${profile.family_id}/guardians/${assignmentId}`;
       const batch = writeBatch(db);
@@ -846,6 +876,7 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
       );
       try {
         const batch = writeBatch(db);
+        await clearWardPoint(batch, familyId, data.guardianId, data.childId);
         batch.delete(doc(db, "families", familyId, "guardians", assignmentId));
         if (remainingForGuardian.length === 0) {
           batch.delete(doc(db, "families", familyId, "guardianByMember", data.guardianId));
@@ -884,6 +915,10 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
 
       const actorMemberId = String(idxSnap.data()["member_id"]);
       const batch = writeBatch(db);
+      if ((prevRole === "adult") !== (data.role === "adult")) {
+        batch.delete(doc(db, "families", familyId, "locationSettings", data.id));
+        batch.delete(doc(db, "families", familyId, "memberLocations", data.id));
+      }
       batch.update(memberRef, { role: data.role, updated_at: serverTimestamp() });
       const targetUid = memberSnap.data()["user_id"];
       if (memberSnap.data()["status"] === "active" && typeof targetUid === "string" && targetUid) {
@@ -898,6 +933,8 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
         const gd = g.data();
         const isGuardianInvalid = data.role !== "adult" && gd["guardian_member_id"] === data.id;
         const isChildInvalid = data.role === "adult" && gd["child_member_id"] === data.id;
+        if (isGuardianInvalid)
+          await clearWardPoint(batch, familyId, data.id, String(gd["child_member_id"]));
         if (isGuardianInvalid || isChildInvalid) {
           batch.delete(g.ref);
           deletedAssignmentIds.add(g.id);
@@ -973,6 +1010,12 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
       batch.update(memberRef, { status: "removed", updated_at: serverTimestamp() });
       const targetUid = memberSnap.data()["user_id"];
       if (typeof targetUid === "string" && targetUid) {
+        batch.set(doc(db, "financeDepartures", targetUid), {
+          familyId,
+          memberId: data.id,
+          requestedAt: serverTimestamp(),
+          requestedBy: uid,
+        });
         batch.delete(doc(db, "families", familyId, "memberByUid", targetUid));
       }
       batch.delete(doc(db, "families", familyId, "locationSettings", data.id));
@@ -982,6 +1025,8 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
       const deletedAssignmentIds = new Set<string>();
       for (const g of guardiansSnap.docs) {
         const gd = g.data();
+        if (gd["guardian_member_id"] === data.id)
+          await clearWardPoint(batch, familyId, data.id, String(gd["child_member_id"]));
         if (gd["guardian_member_id"] === data.id || gd["child_member_id"] === data.id) {
           batch.delete(g.ref);
           deletedAssignmentIds.add(g.id);
@@ -1025,6 +1070,7 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
           `families/${familyId}/members/${data.id}`,
         );
       }
+      if (targetUid) await runDepartureCleanup(user);
       return { ok: true };
     }
 
@@ -1050,12 +1096,20 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
         status: "removed",
         updated_at: serverTimestamp(),
       });
+      batch.set(doc(db, "financeDepartures", uid), {
+        familyId,
+        memberId,
+        requestedAt: serverTimestamp(),
+        requestedBy: uid,
+      });
       batch.delete(doc(db, "families", familyId, "memberByUid", uid));
       batch.delete(doc(db, "families", familyId, "locationSettings", memberId));
       batch.delete(doc(db, "families", familyId, "memberLocations", memberId));
       batch.delete(doc(db, "families", familyId, "guardianByMember", memberId));
       for (const g of guardiansSnap.docs) {
         const gd = g.data();
+        if (gd["guardian_member_id"] === memberId)
+          await clearWardPoint(batch, familyId, memberId, String(gd["child_member_id"]));
         if (gd["guardian_member_id"] === memberId || gd["child_member_id"] === memberId) {
           batch.delete(g.ref);
         }
@@ -1086,6 +1140,7 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
           `families/${familyId}/members/${memberId}`,
         );
       }
+      await runDepartureCleanup(user);
       return { ok: true };
     }
 

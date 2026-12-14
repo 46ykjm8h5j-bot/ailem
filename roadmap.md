@@ -1,3 +1,5 @@
+> **Historical material below.** Lovable, Supabase, migration, test and publishing instructions belong to the earlier architecture. Do not run them. See the [current baseline](docs/TECHNICAL_BASELINE.md).
+
 # Step 2 — Adult Home screen (UI only)
 
 - [x] Sample data file + "Sample" labels

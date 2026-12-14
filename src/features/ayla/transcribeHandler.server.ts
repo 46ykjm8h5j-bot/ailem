@@ -1,6 +1,8 @@
-import { GoogleGenAI } from "@google/genai";
+import { geminiProvider } from "./gemini.server";
 import { z } from "zod";
-import { formatAylaUsageLog, type AylaUsageMetadata } from "./chatHandler.server";
+import { recordUsage } from "./routing.server";
+import type { AylaProvider, AylaTranscribeResult } from "./provider.server";
+export type { AylaTranscribeResult } from "./provider.server";
 import {
   AYLA_VOICE_MAX_BYTES,
   AYLA_VOICE_MAX_SECONDS,
@@ -91,9 +93,6 @@ function isModelUnavailableError(err: unknown): boolean {
   return /\b(404|NOT_FOUND|model.*not found|not supported for generateContent)\b/i.test(msg);
 }
 
-export type AylaTranscribeResult =
-  string | { text: string; usageMetadata?: AylaUsageMetadata | null };
-
 export interface AylaTranscribeDeps {
   getApiKey?: () => string | undefined;
   getModel?: () => string;
@@ -103,44 +102,7 @@ export interface AylaTranscribeDeps {
   loadContext?: typeof loadPermittedAylaContext;
   consumeRateLimit?: typeof verifyAndConsumeAylaRateLimit;
   logUsage?: (jsonLine: string) => void;
-  transcribeAudio?: (params: {
-    apiKey: string;
-    model: string;
-    mimeType: string;
-    audioBase64: string;
-    prompt: string;
-  }) => Promise<AylaTranscribeResult>;
-}
-
-async function defaultTranscribeAudio(params: {
-  apiKey: string;
-  model: string;
-  mimeType: string;
-  audioBase64: string;
-  prompt: string;
-}): Promise<{ text: string; usageMetadata?: AylaUsageMetadata }> {
-  const ai = new GoogleGenAI({
-    apiKey: params.apiKey,
-    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-  });
-  const response = await ai.models.generateContent({
-    model: params.model,
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: params.mimeType,
-            data: params.audioBase64,
-          },
-        },
-        { text: params.prompt },
-      ],
-    },
-  });
-  return {
-    text: response.text ?? "",
-    ...(response.usageMetadata ? { usageMetadata: response.usageMetadata } : {}),
-  };
+  transcribeAudio?: AylaProvider["transcribeAudio"];
 }
 
 export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
@@ -151,7 +113,6 @@ export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
   const verifyToken = deps.verifyToken ?? verifyFirebaseBearerToken;
   const loadContext = deps.loadContext ?? loadPermittedAylaContext;
   const consumeRateLimit = deps.consumeRateLimit ?? verifyAndConsumeAylaRateLimit;
-  const transcribeAudio = deps.transcribeAudio ?? defaultTranscribeAudio;
   const logUsage = deps.logUsage ?? ((line: string) => console.info(line));
 
   return async function handleAylaTranscribeRequest(request: Request): Promise<Response> {
@@ -222,11 +183,16 @@ export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
       return jsonResponse(413, { code: "audio_too_large" });
     }
 
+    const apiKey = getApiKey();
+    if (!apiKey) {
+      return jsonResponse(503, { code: "ai_unavailable" });
+    }
+
     try {
       await consumeRateLimit({
         familyId: ctx.familyId,
         uid: ctx.uid,
-        date: ctx.todayIso,
+        date: new Date().toISOString().slice(0, 10),
         idToken: authUser.idToken,
       });
     } catch (error) {
@@ -237,51 +203,34 @@ export function createAylaTranscribeHandler(deps: AylaTranscribeDeps = {}) {
       return jsonResponse(500, { code: "server_error" });
     }
 
-    const apiKey = getApiKey();
-    if (!apiKey) {
-      return jsonResponse(503, { code: "ai_unavailable" });
-    }
-
     const prompt = buildTranscriptionPrompt();
     const primaryModel = getModel();
     const fallbackModel = getFallbackModel();
 
     try {
-      let usedModel = primaryModel;
-      let rawOutput: AylaTranscribeResult;
-      try {
-        rawOutput = await transcribeAudio({
-          apiKey,
-          model: primaryModel,
-          mimeType: normalizedMime,
-          audioBase64: cleanBase64,
-          prompt,
-        });
-      } catch (err) {
-        if (fallbackModel && fallbackModel !== primaryModel && isModelUnavailableError(err)) {
-          usedModel = fallbackModel;
-          rawOutput = await transcribeAudio({
-            apiKey,
-            model: fallbackModel,
+      const transcribeAudio = deps.transcribeAudio ?? geminiProvider(apiKey).transcribeAudio;
+      const run = async (model: string) => {
+        let output: AylaTranscribeResult | undefined;
+        try {
+          output = await transcribeAudio({
+            model,
             mimeType: normalizedMime,
             audioBase64: cleanBase64,
             prompt,
           });
-        } else {
-          throw err;
+          return typeof output === "string" ? output : output.text;
+        } finally {
+          if (typeof output === "object" && output.usageMetadata)
+            recordUsage(logUsage, { model, role: ctx.role, usageMetadata: output.usageMetadata });
         }
-      }
-
-      const rawText = typeof rawOutput === "string" ? rawOutput : rawOutput.text;
-      const usageMetadata = typeof rawOutput === "string" ? undefined : rawOutput.usageMetadata;
-      if (usageMetadata) {
-        logUsage(
-          formatAylaUsageLog({
-            model: usedModel,
-            role: ctx.role,
-            usageMetadata,
-          }),
-        );
+      };
+      let rawText: string;
+      try {
+        rawText = await run(primaryModel);
+      } catch (err) {
+        if (!fallbackModel || fallbackModel === primaryModel || !isModelUnavailableError(err))
+          throw err;
+        rawText = await run(fallbackModel);
       }
 
       const result = cleanTranscriptOutput(rawText);

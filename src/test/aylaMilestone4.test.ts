@@ -409,6 +409,7 @@ describe("Milestone 4 — Ayla v1", () => {
     let seenDataTurn = "";
     const handler = createAylaChatHandler({
       getApiKey: () => "test-key",
+      isYouthEnabled: () => true, // Exercise existing youth safeguards in this mock only.
       verifyToken: async () => ({ uid: "child-uid", idToken: "tok" }),
       loadContext: async () =>
         makeContext({
@@ -489,7 +490,12 @@ describe("Milestone 4 — Ayla v1", () => {
       if (url.includes(":runQuery")) {
         return new Response(
           JSON.stringify([
-            { document: { name: "p/u1", fields: { count: { integerValue: "100" } } } },
+            {
+              document: {
+                name: "p/u1",
+                fields: { date: { stringValue: "2026-12-11" }, count: { integerValue: "100" } },
+              },
+            },
           ]),
           { status: 200 },
         );

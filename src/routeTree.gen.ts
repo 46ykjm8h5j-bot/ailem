@@ -14,11 +14,15 @@ import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as DemoRouteImport } from './routes/demo'
 import { Route as DesignRouteImport } from './routes/design'
+import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as AuthenticatedAppRouteImport } from './routes/_authenticated/app'
 import { Route as AuthenticatedFamilyRouteImport } from './routes/_authenticated/family'
 import { Route as AuthenticatedGroceriesRouteImport } from './routes/_authenticated/groceries'
 import { Route as AuthenticatedTasksRouteImport } from './routes/_authenticated/tasks'
+import { Route as DemoInboxRouteImport } from './routes/demo_.inbox'
+import { Route as DemoMessagesRouteImport } from './routes/demo_.messages'
+import { Route as DemoProfileRouteImport } from './routes/demo_.profile'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -42,6 +46,11 @@ const DemoRoute = DemoRouteImport.update({
 const DesignRoute = DesignRouteImport.update({
   id: '/design',
   path: '/design',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
@@ -69,28 +78,51 @@ const AuthenticatedTasksRoute = AuthenticatedTasksRouteImport.update({
   path: '/tasks',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const DemoInboxRoute = DemoInboxRouteImport.update({
+  id: '/demo_/inbox',
+  path: '/demo/inbox',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DemoMessagesRoute = DemoMessagesRouteImport.update({
+  id: '/demo_/messages',
+  path: '/demo/messages',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DemoProfileRoute = DemoProfileRouteImport.update({
+  id: '/demo_/profile',
+  path: '/demo/profile',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
   '/demo': typeof DemoRoute
   '/design': typeof DesignRoute
+  '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
   '/app': typeof AuthenticatedAppRoute
   '/family': typeof AuthenticatedFamilyRoute
   '/groceries': typeof AuthenticatedGroceriesRoute
   '/tasks': typeof AuthenticatedTasksRoute
+  '/demo/inbox': typeof DemoInboxRoute
+  '/demo/messages': typeof DemoMessagesRoute
+  '/demo/profile': typeof DemoProfileRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
   '/demo': typeof DemoRoute
   '/design': typeof DesignRoute
+  '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
   '/app': typeof AuthenticatedAppRoute
   '/family': typeof AuthenticatedFamilyRoute
   '/groceries': typeof AuthenticatedGroceriesRoute
   '/tasks': typeof AuthenticatedTasksRoute
+  '/demo/inbox': typeof DemoInboxRoute
+  '/demo/messages': typeof DemoMessagesRoute
+  '/demo/profile': typeof DemoProfileRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -99,11 +131,15 @@ export interface FileRoutesById {
   '/auth': typeof AuthRoute
   '/demo': typeof DemoRoute
   '/design': typeof DesignRoute
+  '/privacy': typeof PrivacyRoute
   '/reset-password': typeof ResetPasswordRoute
   '/_authenticated/app': typeof AuthenticatedAppRoute
   '/_authenticated/family': typeof AuthenticatedFamilyRoute
   '/_authenticated/groceries': typeof AuthenticatedGroceriesRoute
   '/_authenticated/tasks': typeof AuthenticatedTasksRoute
+  '/demo_/inbox': typeof DemoInboxRoute
+  '/demo_/messages': typeof DemoMessagesRoute
+  '/demo_/profile': typeof DemoProfileRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -112,22 +148,30 @@ export interface FileRouteTypes {
     | '/auth'
     | '/demo'
     | '/design'
+    | '/privacy'
     | '/reset-password'
     | '/app'
     | '/family'
     | '/groceries'
     | '/tasks'
+    | '/demo/inbox'
+    | '/demo/messages'
+    | '/demo/profile'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/auth'
     | '/demo'
     | '/design'
+    | '/privacy'
     | '/reset-password'
     | '/app'
     | '/family'
     | '/groceries'
     | '/tasks'
+    | '/demo/inbox'
+    | '/demo/messages'
+    | '/demo/profile'
   id:
     | '__root__'
     | '/'
@@ -135,11 +179,15 @@ export interface FileRouteTypes {
     | '/auth'
     | '/demo'
     | '/design'
+    | '/privacy'
     | '/reset-password'
     | '/_authenticated/app'
     | '/_authenticated/family'
     | '/_authenticated/groceries'
     | '/_authenticated/tasks'
+    | '/demo_/inbox'
+    | '/demo_/messages'
+    | '/demo_/profile'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -148,7 +196,11 @@ export interface RootRouteChildren {
   AuthRoute: typeof AuthRoute
   DemoRoute: typeof DemoRoute
   DesignRoute: typeof DesignRoute
+  PrivacyRoute: typeof PrivacyRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
+  DemoInboxRoute: typeof DemoInboxRoute
+  DemoMessagesRoute: typeof DemoMessagesRoute
+  DemoProfileRoute: typeof DemoProfileRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -188,6 +240,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DesignRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/reset-password': {
       id: '/reset-password'
       path: '/reset-password'
@@ -223,6 +282,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTasksRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/demo_/inbox': {
+      id: '/demo_/inbox'
+      path: '/demo/inbox'
+      fullPath: '/demo/inbox'
+      preLoaderRoute: typeof DemoInboxRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/demo_/messages': {
+      id: '/demo_/messages'
+      path: '/demo/messages'
+      fullPath: '/demo/messages'
+      preLoaderRoute: typeof DemoMessagesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/demo_/profile': {
+      id: '/demo_/profile'
+      path: '/demo/profile'
+      fullPath: '/demo/profile'
+      preLoaderRoute: typeof DemoProfileRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -249,7 +329,11 @@ const rootRouteChildren: RootRouteChildren = {
   AuthRoute: AuthRoute,
   DemoRoute: DemoRoute,
   DesignRoute: DesignRoute,
+  PrivacyRoute: PrivacyRoute,
   ResetPasswordRoute: ResetPasswordRoute,
+  DemoInboxRoute: DemoInboxRoute,
+  DemoMessagesRoute: DemoMessagesRoute,
+  DemoProfileRoute: DemoProfileRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

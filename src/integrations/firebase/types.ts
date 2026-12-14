@@ -234,7 +234,21 @@ export interface ItemRow {
   updated_at: string;
 }
 
+// Firestore timestamps must keep nanosecond precision when used as consent keys.
+export interface LocationVerification {
+  guardian_id: string;
+  guardian_uid: string;
+  youth_uid: string;
+  assignment_at: import("firebase/firestore").Timestamp;
+  verified_at: import("firebase/firestore").Timestamp;
+}
+export interface LocationGrant {
+  guardian_id: string;
+  verified_at: import("firebase/firestore").Timestamp;
+  granted_at: import("firebase/firestore").Timestamp;
+}
 export interface LocationSettingRow {
+  grant_at?: LocationGrant["granted_at"];
   member_id: string;
   family_id: string;
   user_id: string;
@@ -247,6 +261,7 @@ export interface LocationSettingRow {
 }
 
 export interface MemberLocationRow {
+  sharing_at?: import("firebase/firestore").Timestamp;
   member_id: string;
   family_id: string;
   user_id: string;
@@ -259,6 +274,7 @@ export interface MemberLocationRow {
 }
 
 export interface TripRow {
+  sharing_at?: import("firebase/firestore").Timestamp;
   id: string;
   family_id: string;
   member_id: string;

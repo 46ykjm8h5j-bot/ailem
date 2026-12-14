@@ -268,7 +268,13 @@ describe("Real app redesign & hard data boundary", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
-    const todayIso = new Date().toISOString().slice(0, 10);
+    // The synthetic account's calendar crosses midnight four hours before UTC.
+    const todayIso = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Baku",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
     mockOrganizerData.events = [
       {
         id: "evt-real-1",
@@ -592,7 +598,7 @@ describe("Real app redesign & hard data boundary", () => {
     expect(screen.queryByTestId("real-messages-sync-notice")).toBeNull();
   });
 
-  it("ProfileSheet wires real FirebaseProfileRepository, savePreferences, family rename, and marks unbacked rows aria-disabled", async () => {
+  it("ProfileSheet wires real FirebaseProfileRepository, savePreferences, family rename, and enables all three account privacy actions", async () => {
     const account = makeAccount("owner");
     renderWithProviders(<ProfileSheet open onClose={vi.fn()} account={account} />);
 
@@ -604,15 +610,15 @@ describe("Real app redesign & hard data boundary", () => {
     expect(screen.getByTestId("real-profile-row-contact").tagName).toBe("BUTTON");
     expect(screen.getByTestId("real-profile-row-emergency").tagName).toBe("BUTTON");
 
-    // Verify remaining unbacked coming-soon rows are aria-disabled and non-clickable divs
-    for (const id of [
-      "real-profile-disabled-download",
-      "real-profile-disabled-policy",
-      "real-profile-disabled-delete",
+    // Task 005 connects these rows to the authenticated lifecycle API and public policy.
+    for (const name of [
+      en["profile.row.downloadData"],
+      en["profile.row.privacyPolicy"],
+      en["profile.row.deleteAccount"],
     ]) {
-      const el = screen.getByTestId(id);
-      expect(el.getAttribute("aria-disabled")).toBe("true");
-      expect(el.tagName).toBe("DIV");
+      const control = within(profileSheet).getByRole("button", { name });
+      expect(control).toBeEnabled();
+      expect(control).not.toHaveAttribute("aria-disabled", "true");
     }
 
     // Open real AvatarEditor -> switching to initials calls repo.setAvatar

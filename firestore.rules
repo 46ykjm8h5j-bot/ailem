@@ -13,7 +13,8 @@ service cloud.firestore {
     // Core Identity, Validation & Membership Helper Functions
     // =========================================================================
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/accountClosures/$(request.auth.uid));
     }
 
     function isVerifiedUser() {
@@ -80,10 +81,15 @@ service cloud.firestore {
       return /databases/$(database)/documents/families/$(familyId)/memberByUid/$(uid);
     }
 
+    // Server-only barriers. No client can create, remove or read a cleanup job.
+    function unlocked(familyId) {
+      return !exists(/databases/$(database)/documents/familyClosures/$(familyId));
+    }
+
     function isFamilyMember(familyId) {
       return isVerifiedUser()
         && isValidId(familyId)
-        && exists(memberIndexPath(familyId, request.auth.uid))
+        && unlocked(familyId)
         && get(memberIndexPath(familyId, request.auth.uid)).data.status == 'active';
     }
 
@@ -103,10 +109,15 @@ service cloud.firestore {
       return isFamilyMember(familyId) && (memberRole(familyId) in ['owner', 'adult']);
     }
 
+    function independentPair(f, guardian, child, uid) {
+      let pair = get(/databases/$(database)/documents/families/$(f)/guardians/$(guardian + '_' + child)).data;
+      return pair.guardian_member_id == guardian && pair.child_member_id == child
+        && isValidId(pair.assigned_by) && pair.assigned_by != uid;
+    }
+
     function isGuardianOf(familyId, targetMemberId) {
-      return isFamilyMember(familyId)
-        && isValidId(targetMemberId)
-        && exists(/databases/$(database)/documents/families/$(familyId)/guardians/$(myMemberId(familyId) + '_' + targetMemberId));
+      return isFamilyAdult(familyId) && isValidId(targetMemberId)
+        && independentPair(familyId,myMemberId(familyId),targetMemberId,request.auth.uid);
     }
 
     function isAssignedGuardian(familyId) {
@@ -744,7 +755,7 @@ service cloud.firestore {
 
     function isValidLocationSetting(data, familyId, memberId) {
       return data.keys().hasAll(['member_id', 'family_id', 'user_id', 'state', 'audience', 'history_enabled', 'created_at', 'updated_at'])
-        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'state', 'audience', 'paused_until', 'history_enabled', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'state', 'audience', 'paused_until', 'grant_at', 'history_enabled', 'created_at', 'updated_at'])
         && data.member_id == memberId
         && data.family_id == familyId
         && isValidId(data.user_id)
@@ -758,7 +769,7 @@ service cloud.firestore {
 
     function isValidMemberLocation(data, familyId, memberId) {
       return data.keys().hasAll(['member_id', 'family_id', 'user_id', 'lat', 'lng', 'accuracy_m', 'audience', 'updated_at'])
-        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'lat', 'lng', 'accuracy_m', 'speed_mps', 'audience', 'updated_at'])
+        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'lat', 'lng', 'accuracy_m', 'speed_mps', 'sharing_at', 'audience', 'updated_at'])
         && data.member_id == memberId
         && data.family_id == familyId
         && isValidId(data.user_id)
@@ -772,7 +783,7 @@ service cloud.firestore {
 
     function isValidTrip(data, familyId, tripId) {
       return data.keys().hasAll(['id', 'family_id', 'member_id', 'user_id', 'status', 'started_at', 'start_lat', 'start_lng', 'distance_m', 'max_speed_mps', 'audience', 'created_at'])
-        && data.keys().hasOnly(['id', 'family_id', 'member_id', 'user_id', 'status', 'started_at', 'ended_at', 'start_place_id', 'end_place_id', 'start_lat', 'start_lng', 'end_lat', 'end_lng', 'distance_m', 'duration_s', 'avg_speed_mps', 'max_speed_mps', 'ended_reason', 'audience', 'created_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'member_id', 'user_id', 'status', 'started_at', 'ended_at', 'start_place_id', 'end_place_id', 'start_lat', 'start_lng', 'end_lat', 'end_lng', 'distance_m', 'duration_s', 'avg_speed_mps', 'max_speed_mps', 'ended_reason', 'sharing_at', 'audience', 'created_at'])
         && data.id == tripId
         && data.family_id == familyId
         && isValidId(data.member_id)
@@ -911,9 +922,84 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Milestone 6: Family Safety Helpers & Schema Validators
     // -------------------------------------------------------------------------
+    function settingPath(f, m) {
+      return /databases/$(database)/documents/families/$(f)/locationSettings/$(m);
+    }
+    function pointPath(f, m) {
+      return /databases/$(database)/documents/families/$(f)/memberLocations/$(m);
+    }
+    function proofPath(f, m) {
+      return /databases/$(database)/documents/families/$(f)/locationVerifications/$(m);
+    }
+    function grantPath(f, m) {
+      return /databases/$(database)/documents/families/$(f)/locationGrants/$(m);
+    }
+    function activeLocationMember(f, m, uid, roles) {
+      let member = get(memberDocPath(f, m)).data;
+      let idx = get(memberIndexPath(f, uid)).data;
+      return member.status == 'active' && member.user_id == uid && member.role in roles
+        && idx.status == 'active' && idx.member_id == m && idx.role == member.role;
+    }
+    // Only a trusted verifier can issue a proof. Reassignment invalidates the old proof.
+    function validPair(f, m, proof) {
+      let id = proof.guardian_id + '_' + m;
+      let pair = get(/databases/$(database)/documents/families/$(f)/guardians/$(id)).data;
+      return proof.verified_at is timestamp && proof.assignment_at == pair.created_at
+        && pair.assigned_by != proof.guardian_uid && pair.guardian_member_id == proof.guardian_id && pair.child_member_id == m
+        && activeLocationMember(f, proof.guardian_id, proof.guardian_uid, ['owner','adult'])
+        && activeLocationMember(f, m, proof.youth_uid, ['child','teen']);
+    }
+    function currentGrant(f, m, setting, viewer) {
+      let proof = get(proofPath(f,m)).data;
+      let grant = get(grantPath(f,m)).data;
+      return setting.audience == 'guardians' && setting.user_id == proof.youth_uid
+        && setting.grant_at == grant.granted_at && grant.granted_at is timestamp
+        && grant.verified_at == proof.verified_at && grant.guardian_id == proof.guardian_id
+        && (!viewer || request.auth.uid == proof.guardian_uid)
+        && validPair(f,m,proof);
+    }
+    function mayGrant(f,m) {
+      let proof = get(proofPath(f,m)).data;
+      let d = request.resource.data;
+      return isFamilyAdult(f) && request.auth.uid == proof.guardian_uid
+        && validPair(f,m,proof) && d.keys().hasOnly(['guardian_id','verified_at','granted_at'])
+        && d.guardian_id == proof.guardian_id && d.verified_at == proof.verified_at
+        && d.granted_at == request.time && !existsAfter(pointPath(f,m));
+    }
+    function validSharingChoice(f,m,d) {
+      return (
+          (isFamilyAdult(f) && !('grant_at' in d)
+            && activeLocationMember(f,m,request.auth.uid,['owner','adult'])
+            && (!existsAfter(pointPath(f,m)) || getAfter(pointPath(f,m)).data.audience == d.audience))
+          || (memberRole(f) in ['child','teen'] && d.get('paused_until',null) == null
+            && currentGrant(f,m,d,false) && !existsAfter(pointPath(f,m)))
+        );
+    }
+    function mayPublish(f,m,d,trip) {
+      let setting = getAfter(settingPath(f,m)).data;
+      return myMemberId(f) == m && d.user_id == request.auth.uid
+        && setting.user_id == request.auth.uid && setting.state == 'sharing'
+        && d.audience == setting.audience && (!trip || setting.history_enabled)
+        && ((isFamilyAdult(f) && !('grant_at' in setting) && !('sharing_at' in d)
+              && activeLocationMember(f,m,request.auth.uid,['adult','owner']))
+          || (memberRole(f) in ['child','teen'] && d.sharing_at == setting.updated_at
+              && currentGrant(f,m,setting,false)));
+    }
+    function locationViewer(f,m,d,trip) {
+      let setting = get(settingPath(f,m)).data;
+      return setting.state == 'sharing' && setting.audience == d.audience
+        && (!trip || setting.history_enabled)
+        && ((!('grant_at' in setting) && !('sharing_at' in d)
+              && activeLocationMember(f,m,setting.user_id,['adult','owner'])
+              && canViewAudience(f,m,d.audience))
+          || ('grant_at' in setting && d.sharing_at == setting.updated_at
+              && currentGrant(f,m,setting,true)));
+    }
     function isMemberSharingNow(familyId, memberId) {
-      return exists(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId))
-        && get(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId)).data.state == 'sharing';
+      return isFamilyAdult(familyId)
+        && activeLocationMember(familyId,memberId,request.auth.uid,['owner','adult'])
+        && getAfter(settingPath(familyId,memberId)).data.state == 'sharing'
+        && !('grant_at' in getAfter(settingPath(familyId,memberId)).data);
     }
 
     function isValidCoordFields(data) {
@@ -949,23 +1035,25 @@ service cloud.firestore {
     }
 
     function canReceiveSosFrom(familyId, recipientMemberId, senderMemberId, senderRole) {
-      return isValidId(recipientMemberId)
-        && recipientMemberId != senderMemberId
-        && exists(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId))
-        && get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.status == 'active'
-        && (
-          (
-            (senderRole in ['child', 'teen'])
-            && (
-              get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role == 'owner'
-              || exists(/databases/$(database)/documents/families/$(familyId)/guardians/$(recipientMemberId + '_' + senderMemberId))
-            )
-          )
-          || (
-            (senderRole in ['owner', 'adult'])
-            && (get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role in ['owner', 'adult'])
-          )
-        );
+      let m = get(memberDocPath(familyId,recipientMemberId)).data;
+      return recipientMemberId != senderMemberId && m.status == 'active'
+        && (m.role == 'owner' || (m.role == 'adult'
+          && (senderRole in ['owner','adult'] || independentPair(familyId,recipientMemberId,senderMemberId,m.user_id))));
+    }
+
+    function sosRecipient(f,d) {
+      return myMemberId(f) in d.recipientMemberIds && memberRole(f) in ['owner','adult']
+        && (d.audienceScope == 'adults' || (d.lat == null && (memberRole(f) == 'owner' || isGuardianOf(f,d.memberId))));
+    }
+
+    function validSosFix(f,d) {
+      let point = getAfter(pointPath(f,d.memberId)).data;
+      let settings = getAfter(settingPath(f,d.memberId)).data;
+      return isMemberSharingNow(f,d.memberId) && settings.audience in ['family','adults']
+        && point.audience == settings.audience && point.user_id == request.auth.uid
+        && point.updated_at >= settings.updated_at && point.updated_at <= request.time
+        && point.updated_at >= request.time - duration.value(5,'m')
+        && point.lat == d.lat && point.lng == d.lng && point.accuracy_m == d.accuracyM;
     }
 
     function canRecipientViewAudience(familyId, recipientMemberId, subjectMemberId, audience) {
@@ -1125,16 +1213,8 @@ service cloud.firestore {
     }
 
     function currentIsoYearWeek(ts) {
-      let y = ts.year();
-      let rawW = int((ts.dayOfYear() - ts.dayOfWeek() + 10) / 7);
-      let maxW = isoWeeksInYear(y);
-      return rawW < 1
-        ? (string(y - 1) + '-W' + pad2(isoWeeksInYear(y - 1)))
-        : (
-          rawW > maxW
-            ? (string(y + 1) + '-W01')
-            : (string(y) + '-W' + pad2(rawW))
-        );
+      let thursday = ts + duration.value(4 - ts.dayOfWeek(), 'd');
+      return string(thursday.year()) + '-W' + pad2(1 + (thursday.dayOfYear() - 1) / 7);
     }
 
     function currentPeriodForFrequency(frequency, ts) {
@@ -1153,8 +1233,7 @@ service cloud.firestore {
         && p.size() == 8
         && p.matches('^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$')
         && int(p[0:4]) >= 1970
-        && int(p[6:8]) >= 1
-        && int(p[6:8]) <= isoWeeksInYear(int(p[0:4]));
+        && (p[6:8] != '53' || isoWeeksInYear(int(p[0:4])) == 53);
     }
 
     function isValidPeriodForFrequency(frequency, p) {
@@ -1167,23 +1246,14 @@ service cloud.firestore {
     }
 
     function isoWeekPeriodIndex(p) {
-      let y = int(p[0:4]);
-      let w = int(p[6:8]);
-      let daysBefore = 365 * (y - 1) + int((y - 1) / 4) - int((y - 1) / 100) + int((y - 1) / 400);
-      let jan4Dow0 = (dec31Weekday(y - 1) + 4) % 7;
-      let jan4IsoDow = jan4Dow0 == 0 ? 7 : jan4Dow0;
-      return int((daysBefore + 4 - jan4IsoDow) / 7) + (w - 1);
+      // January 4 is always in week one. Shift the epoch to Monday.
+      return int((timestamp.date(int(p[0:4]),1,4).toMillis() + 259200000) / 604800000) + int(p[6:8]);
     }
 
     function periodDistance(frequency, fromPeriod, toPeriod) {
       return frequency == 'monthly'
         ? (monthPeriodIndex(toPeriod) - monthPeriodIndex(fromPeriod))
         : (isoWeekPeriodIndex(toPeriod) - isoWeekPeriodIndex(fromPeriod));
-    }
-
-    function isValidMoneyPeriodForNow(frequency, period, ts) {
-      return isValidPeriodForFrequency(frequency, period)
-        && period <= currentPeriodForFrequency(frequency, ts);
     }
 
     function migratedStartPeriod(ruleData) {
@@ -1202,34 +1272,30 @@ service cloud.firestore {
 
     function isAllowedAllowanceSettlementPeriod(ruleData, period, ts) {
       let freq = ruleData.frequency;
-      let startP = effectiveStartPeriod(ruleData);
+      let startP = ruleData.get('startPeriod', request.resource.data.startPeriod);
       let lastP = ruleData.lastSettledPeriod;
-      return isValidMoneyPeriodForNow(freq, period, ts)
-        && period >= startP
-        && (
-          lastP == null
-            ? (periodDistance(freq, startP, period) >= 0 && periodDistance(freq, startP, period) < 8)
-            : (
-              isValidPeriodForFrequency(freq, lastP)
-              && period > lastP
-              && periodDistance(freq, lastP, period) >= 1
-              && periodDistance(freq, lastP, period) <= 8
-            )
-        );
+      let current = currentPeriodForFrequency(freq,ts);
+      return isValidPeriodForFrequency(freq, period) && period <= current && period >= startP
+        && (period != current || (freq == 'weekly' ? ts.dayOfWeek() >= ruleData.dayOfWeek
+          : ts.day() >= ruleData.dayOfMonth || (ts + duration.value(1,'d')).month() != ts.month()))
+        && (lastP != null || period != startP || period != currentPeriodForFrequency(freq,ruleData.createdAt)
+          || (freq == 'weekly' ? ruleData.createdAt.dayOfWeek() <= ruleData.dayOfWeek
+            : ruleData.createdAt.day() <= ruleData.dayOfMonth))
+        && (lastP == null ? periodDistance(freq, startP, period) < 8
+          : period > lastP && periodDistance(freq, lastP, period) <= 8);
     }
 
-    function calcAllowanceBucketMinor(total, split, bucket) {
-      let spendBase = int((total * split.spendPct) / 100);
-      let saveBase = int((total * split.savePct) / 100);
-      let giveBase = int((total * split.givePct) / 100);
-      let rem = total - (spendBase + saveBase + giveBase);
-      return bucket == 'spend'
-        ? (split.spendPct > 0 ? spendBase + rem : 0)
-        : (
-          bucket == 'save'
-            ? (split.spendPct == 0 && split.savePct > 0 ? saveBase + rem : saveBase)
-            : (split.spendPct == 0 && split.savePct == 0 ? giveBase + rem : giveBase)
-        );
+    // Integer division. Remainder goes to the first enabled bucket.
+    function calcAllowanceBucketMinor(f, id, p, rule) {
+      let s = rule.split;
+      let n = rule.amountMinor;
+      let save = n * s.savePct / 100;
+      let give = n * s.givePct / 100;
+      return n is int && n > 0 && n <= 9000000000000000
+        && s.spendPct >= 0 && s.savePct >= 0 && s.givePct >= 0 && s.spendPct + s.savePct + s.givePct == 100
+        && allowanceSettlementBucketPresent(f,id,p,'spend',s.spendPct > 0 ? n-save-give : 0)
+        && allowanceSettlementBucketPresent(f,id,p,'save',s.spendPct > 0 ? save : (s.savePct > 0 ? n-give : 0))
+        && allowanceSettlementBucketPresent(f,id,p,'give',s.givePct == 100 ? n : give);
     }
 
     function isValidMoneyAccount(data) {
@@ -1239,6 +1305,9 @@ service cloud.firestore {
         && data.spendMinor is int
         && data.saveMinor is int
         && data.giveMinor is int
+        && data.spendMinor >= -9000000000000000 && data.spendMinor <= 9000000000000000
+        && data.saveMinor >= -9000000000000000 && data.saveMinor <= 9000000000000000
+        && data.giveMinor >= -9000000000000000 && data.giveMinor <= 9000000000000000
         && data.lastLedgerIds is list
         && data.lastLedgerIds.size() <= 3
         && data.createdAt is timestamp
@@ -1251,7 +1320,7 @@ service cloud.firestore {
         && isValidId(data.accountMemberId)
         && (data.bucket in ['spend', 'save', 'give'])
         && (data.type in ['allowance', 'bonus', 'chore_reward', 'gift', 'spend', 'transfer_in', 'transfer_out', 'adjustment', 'refund', 'given'])
-        && data.amountMinor is int
+        && data.amountMinor is int && data.amountMinor <= 9000000000000000 && data.amountMinor >= -9000000000000000
         && data.amountMinor != 0
         && data.note is string
         && data.note.size() <= 100
@@ -1265,7 +1334,7 @@ service cloud.firestore {
       return data.keys().hasAll(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'startPeriod', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'startPeriod', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
         && isValidId(data.childMemberId)
-        && data.amountMinor is int
+        && data.amountMinor is int && data.amountMinor <= 9000000000000000 && data.amountMinor >= -9000000000000000
         && data.amountMinor > 0
         && (data.frequency in ['weekly', 'monthly'])
         && (
@@ -1300,7 +1369,7 @@ service cloud.firestore {
         && isValidId(data.childMemberId)
         && (data.kind in ['purchase', 'bucket_move', 'give_out'])
         && isReqString(data.title, 1, 80)
-        && data.amountMinor is int
+        && data.amountMinor is int && data.amountMinor <= 9000000000000000 && data.amountMinor >= -9000000000000000
         && data.amountMinor > 0
         && data.note is string
         && data.note.size() <= 200
@@ -1322,12 +1391,28 @@ service cloud.firestore {
         && isValidId(data.childMemberId)
         && isReqString(data.title, 1, 80)
         && data.targetMinor is int
-        && data.targetMinor > 0
+        && data.targetMinor > 0 && data.targetMinor <= 9000000000000000
         && data.savedMinor is int
-        && data.savedMinor >= 0
+        && data.savedMinor >= 0 && data.savedMinor <= 9000000000000000
         && (data.bucket in ['save', 'give'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    // Finance uses the specific assignment, never a family-wide guardian flag.
+    function moneyGuardian(f, child) {
+      let actor = myMemberId(f);
+      let pair = get(/databases/$(database)/documents/families/$(f)/guardians/$(actor + '_' + child)).data;
+      let youth = get(memberDocPath(f, child)).data;
+      return actor != child && pair.assigned_by != request.auth.uid && pair.guardian_member_id == actor && pair.child_member_id == child
+        && activeLocationMember(f, actor, request.auth.uid, ['owner','adult'])
+        && activeLocationMember(f, child, youth.user_id, ['child','teen']);
+    }
+
+    function moneyAccess(f, child) {
+      return isFamilyMember(f) && (memberRole(f) in ['child','teen']
+        ? child == myMemberId(f)
+        : moneyGuardian(f, child));
     }
 
     function moneyAccountPath(familyId, childMemberId) {
@@ -1346,132 +1431,65 @@ service cloud.firestore {
       return /databases/$(database)/documents/families/$(familyId)/purchaseRequests/$(requestId);
     }
 
-    function isNewLedgerEntryInBatch(familyId, entryId, childMemberId) {
-      return isValidCompositeId(entryId)
-        && !exists(moneyLedgerPath(familyId, entryId))
-        && existsAfter(moneyLedgerPath(familyId, entryId))
-        && getAfter(moneyLedgerPath(familyId, entryId)).data.accountMemberId == childMemberId
-        && getAfter(moneyLedgerPath(familyId, entryId)).data.createdAt == request.time;
+    // Every referenced entry must be new. Each entry also checks the reverse
+    // link to this account, so the account gate authorizes the entire batch.
+    function newDelta(familyId, entryId, child) {
+      let d = getAfter(moneyLedgerPath(familyId, entryId)).data;
+      return isValidCompositeId(entryId) && !exists(moneyLedgerPath(familyId, entryId)) && d.accountMemberId == child
+        && d.createdAt == request.time ? d : null;
     }
 
-    function ledgerDeltaForBucket(familyId, entryId, bucket) {
-      return getAfter(moneyLedgerPath(familyId, entryId)).data.bucket == bucket
-        ? getAfter(moneyLedgerPath(familyId, entryId)).data.amountMinor
-        : 0;
+    function delta(d, bucket) {
+      return d.bucket == bucket ? d.amountMinor : 0;
     }
 
     function accountBalancesMatchBatchLedger(familyId, childMemberId, beforeSpend, beforeSave, beforeGive, afterData) {
       let ids = afterData.lastLedgerIds;
-      let dSpend = afterData.spendMinor - beforeSpend;
-      let dSave = afterData.saveMinor - beforeSave;
-      let dGive = afterData.giveMinor - beforeGive;
-      let nonNeg = afterData.spendMinor >= 0 && afterData.saveMinor >= 0 && afterData.giveMinor >= 0;
-      return (
-        ids.size() == 1
-        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
-        && dSpend == ledgerDeltaForBucket(familyId, ids[0], 'spend')
-        && dSave == ledgerDeltaForBucket(familyId, ids[0], 'save')
-        && dGive == ledgerDeltaForBucket(familyId, ids[0], 'give')
-        && (
-          nonNeg
-          || (isFamilyOwner(familyId) && getAfter(moneyLedgerPath(familyId, ids[0])).data.type == 'adjustment')
-        )
-      ) || (
-        ids.size() == 2
-        && ids[0] != ids[1]
-        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
-        && isNewLedgerEntryInBatch(familyId, ids[1], childMemberId)
-        && dSpend == (ledgerDeltaForBucket(familyId, ids[0], 'spend') + ledgerDeltaForBucket(familyId, ids[1], 'spend'))
-        && dSave == (ledgerDeltaForBucket(familyId, ids[0], 'save') + ledgerDeltaForBucket(familyId, ids[1], 'save'))
-        && dGive == (ledgerDeltaForBucket(familyId, ids[0], 'give') + ledgerDeltaForBucket(familyId, ids[1], 'give'))
-        && nonNeg
-      ) || (
-        ids.size() == 3
-        && ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2]
-        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
-        && isNewLedgerEntryInBatch(familyId, ids[1], childMemberId)
-        && isNewLedgerEntryInBatch(familyId, ids[2], childMemberId)
-        && dSpend == (
-          ledgerDeltaForBucket(familyId, ids[0], 'spend')
-          + ledgerDeltaForBucket(familyId, ids[1], 'spend')
-          + ledgerDeltaForBucket(familyId, ids[2], 'spend')
-        )
-        && dSave == (
-          ledgerDeltaForBucket(familyId, ids[0], 'save')
-          + ledgerDeltaForBucket(familyId, ids[1], 'save')
-          + ledgerDeltaForBucket(familyId, ids[2], 'save')
-        )
-        && dGive == (
-          ledgerDeltaForBucket(familyId, ids[0], 'give')
-          + ledgerDeltaForBucket(familyId, ids[1], 'give')
-          + ledgerDeltaForBucket(familyId, ids[2], 'give')
-        )
-        && nonNeg
-      );
+      let zero = {'bucket': ''};
+      let a = newDelta(familyId, ids[0], childMemberId);
+      let b = ids.size() > 1 ? newDelta(familyId, ids[1], childMemberId) : zero;
+      let c = ids.size() > 2 ? newDelta(familyId, ids[2], childMemberId) : zero;
+      return ids.toSet().size() == ids.size()
+        && afterData.spendMinor == beforeSpend + delta(a,'spend') + delta(b,'spend') + delta(c,'spend')
+        && afterData.saveMinor == beforeSave + delta(a,'save') + delta(b,'save') + delta(c,'save')
+        && afterData.giveMinor == beforeGive + delta(a,'give') + delta(b,'give') + delta(c,'give')
+        && ((afterData.spendMinor >= 0 && afterData.saveMinor >= 0 && afterData.giveMinor >= 0)
+          || (ids.size() == 1 && isFamilyOwner(familyId) && getAfter(moneyLedgerPath(familyId, ids[0])).data.type == 'adjustment'));
     }
 
-    function isValidAllowanceLedgerForRule(ruleBefore, ruleAfter, period, data) {
-      return ruleBefore.active == true
-        && (ruleBefore.pausedUntil == null || ruleBefore.pausedUntil <= request.time)
-        && ruleBefore.childMemberId == data.accountMemberId
-        && ruleAfter.lastSettledPeriod == period
-        && ruleAfter.updatedAt == request.time
-        && isAllowedAllowanceSettlementPeriod(ruleBefore, period, request.time)
-        && data.amountMinor > 0
-        && data.amountMinor == calcAllowanceBucketMinor(
-          ruleBefore.amountMinor,
-          ruleBefore.split,
-          data.bucket
-        );
-    }
-
-    function isValidDeterministicAllowanceLedger(familyId, entryId, data) {
-      let parts = entryId.split('_');
-      return parts.size() == 3
-        && isValidId(parts[0])
-        && parts[2] == data.bucket
-        && data.type == 'allowance'
-        && data.relatedRequestId == null
-        && data.reversalOf == null
-        && exists(allowanceRulePath(familyId, parts[0]))
-        && existsAfter(allowanceRulePath(familyId, parts[0]))
-        && isValidAllowanceLedgerForRule(
-          get(allowanceRulePath(familyId, parts[0])).data,
-          getAfter(allowanceRulePath(familyId, parts[0])).data,
-          parts[1],
-          data
-        );
+    function isValidDeterministicAllowanceLedger(f, id, d) {
+      let parts = id.split('_');
+      let path = allowanceRulePath(f, parts[0]);
+      let rule = getAfter(path).data;
+      return parts.size() == 3 && id == parts[0] + '_' + rule.lastSettledPeriod + '_' + parts[2]
+        && get(path).data.lastSettledPeriod != parts[1] && rule.updatedAt == request.time
+        && d.amountMinor is int && d.amountMinor > 0 && d.note is string && d.note.size() <= 100
+        && parts[2] in ['spend','save','give']
+        && d == {'accountMemberId':rule.childMemberId, 'bucket':parts[2], 'type':'allowance',
+          'amountMinor':d.amountMinor, 'note':d.note, 'createdBy':myMemberId(f),
+          'createdAt':request.time, 'relatedRequestId':null, 'reversalOf':null};
     }
 
     function isValidBucketTransferLedger(familyId, entryId, data) {
-      let accAfter = getAfter(moneyAccountPath(familyId, data.accountMemberId)).data;
-      return (data.type in ['transfer_out', 'transfer_in'])
-        && data.reversalOf == null
-        && accAfter.lastLedgerIds.size() == 2
-        && accAfter.lastLedgerIds[0] != accAfter.lastLedgerIds[1]
-        && (
-          (data.type == 'transfer_out' && entryId == accAfter.lastLedgerIds[0] && data.amountMinor < 0)
-          || (data.type == 'transfer_in' && entryId == accAfter.lastLedgerIds[1] && data.amountMinor > 0)
-        )
-        && existsAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0]))
-        && existsAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1]))
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.type == 'transfer_out'
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.type == 'transfer_in'
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.accountMemberId == data.accountMemberId
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.accountMemberId == data.accountMemberId
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.bucket
-          != getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.bucket
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.amountMinor
-          == -getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.amountMinor
-        && (
-          isFamilyAdult(familyId)
-          || (
-            data.accountMemberId == myMemberId(familyId)
-            && data.relatedRequestId == null
-            && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.bucket == 'spend'
-            && (getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.bucket in ['save', 'give'])
-          )
-        );
+      let ids = getAfter(moneyAccountPath(familyId, data.accountMemberId)).data.lastLedgerIds;
+      return ids.size() == 2 && data.reversalOf == null
+        && (data.type == 'transfer_out' ? entryId == ids[0] : data.type == 'transfer_in' && entryId == ids[1])
+        && validTransferPair(familyId, ids, getAfter(moneyLedgerPath(familyId,ids[0])).data,
+          getAfter(moneyLedgerPath(familyId,ids[1])).data);
+    }
+
+    function validTransferPair(f, ids, debit, credit) {
+      let req = debit.relatedRequestId;
+      return debit.type == 'transfer_out' && credit.type == 'transfer_in'
+        && debit.amountMinor < 0 && credit.amountMinor == -debit.amountMinor
+        && debit.bucket != credit.bucket && credit.relatedRequestId == req
+        && (req == null
+          ? (ids[0].matches('^mv[a-zA-Z0-9-]+_out$') && ids[1].matches('^mv[a-zA-Z0-9-]+_in$')
+            && (memberRole(f) in ['owner','adult'] || (debit.bucket == 'spend' && credit.bucket in ['save', 'give'])))
+          : (ids == ['req_' + req + '_out','req_' + req + '_in']
+            && get(purchaseRequestPath(f, req)).data.kind == 'bucket_move'
+            && get(purchaseRequestPath(f, req)).data.status == 'pending'
+            && getAfter(purchaseRequestPath(f, req)).data.status == 'approved'));
     }
 
     function isValidReversalLedger(familyId, entryId, data) {
@@ -1487,16 +1505,26 @@ service cloud.firestore {
         && data.amountMinor == -get(moneyLedgerPath(familyId, data.reversalOf)).data.amountMinor;
     }
 
-    function allowanceSettlementBucketPresent(familyId, ruleId, period, ruleData, bucket) {
-      let expected = calcAllowanceBucketMinor(ruleData.amountMinor, ruleData.split, bucket);
-      let entryId = ruleId + '_' + period + '_' + bucket;
-      return expected == 0
-        || (
-          !exists(moneyLedgerPath(familyId, entryId))
-          && existsAfter(moneyLedgerPath(familyId, entryId))
-          && getAfter(moneyLedgerPath(familyId, entryId)).data.amountMinor == expected
-          && getAfter(moneyLedgerPath(familyId, entryId)).data.type == 'allowance'
-        );
+    function allowanceSettlementBucketPresent(f, id, p, bucket, expected) {
+      let path = moneyLedgerPath(f, id + '_' + p + '_' + bucket);
+      return expected == 0 ? !existsAfter(path)
+        : !exists(path) && getAfter(path).data.amountMinor == expected && getAfter(path).data.type == 'allowance';
+    }
+
+    function approvedDebit(familyId, requestId, d) {
+      let id = 'req_' + requestId;
+      return d.kind == 'bucket_move'
+        ? (!exists(moneyLedgerPath(familyId,id+'_out')) && !exists(moneyLedgerPath(familyId,id+'_in'))
+          && matchesDebit(getAfter(moneyLedgerPath(familyId,id+'_out')).data,d,requestId,'transfer_out',d.fromBucket,-d.amountMinor)
+          && matchesDebit(getAfter(moneyLedgerPath(familyId,id+'_in')).data,d,requestId,'transfer_in',d.toBucket,d.amountMinor))
+        : !exists(moneyLedgerPath(familyId, 'req_' + requestId))
+          && matchesDebit(getAfter(moneyLedgerPath(familyId,id)).data,d,requestId,
+            d.kind == 'purchase' ? 'spend' : 'given',d.kind == 'purchase' ? 'spend' : 'give',-d.amountMinor);
+    }
+
+    function matchesDebit(entry,d,id,type,bucket,amount) {
+      return entry.accountMemberId == d.childMemberId && entry.relatedRequestId == id
+        && entry.bucket == bucket && entry.type == type && entry.amountMinor == amount;
     }
 
     function isValidPing(data) {
@@ -1590,6 +1618,235 @@ service cloud.firestore {
         && getAfter(memberIndexPath(familyId, uid)).data.role == role
         && getAfter(memberIndexPath(familyId, uid)).data.member_id == memberId
         && getAfter(memberIndexPath(familyId, uid)).data.status == 'active';
+    }
+
+    // Manual AZN records only. These matches never include youth money collections.
+    // Each wildcard root is restricted to the two named paths by financeAccess.
+    function financeFamily(root, parent) {
+      return root == 'families' ? parent
+        : get(/databases/$(database)/documents/profiles/$(parent)).data.family_id;
+    }
+
+    function financeMember(f) {
+      let m = get(memberDocPath(f, myMemberId(f))).data;
+      return m.status == 'active' && m.user_id == request.auth.uid && m.role == memberRole(f);
+    }
+
+    // A linked member cannot depart without queuing private finance cleanup.
+    // Clients cannot read or release the barrier. A later departure may renew it.
+    function departurePath(uid) {
+      return /databases/$(database)/documents/financeDepartures/$(uid);
+    }
+
+    function queuedDeparture(f, uid, member) {
+      let job = getAfter(departurePath(uid)).data;
+      return job.requestedAt == request.time && job.familyId == f && job.memberId == member;
+    }
+
+    function validDeparture(uid, d) {
+      let f = d.familyId;
+      let prior = get(memberIndexPath(f, uid)).data;
+      let m = memberDocPath(f, d.memberId);
+      return hasNoExtraKeys(['familyId', 'memberId', 'requestedAt', 'requestedBy'])
+        && isValidId(uid) && isValidId(d.memberId) && isFamilyMember(f)
+        && d.requestedBy == request.auth.uid && d.requestedAt == request.time
+        && (uid == request.auth.uid || isFamilyOwner(f))
+        && get(/databases/$(database)/documents/profiles/$(uid)).data.family_id == f
+        && prior.status == 'active' && prior.member_id == d.memberId && prior.role != 'owner'
+        && get(m).data.user_id == uid && get(m).data.status == 'active'
+        && getAfter(m).data.status == 'removed' && !existsAfter(memberIndexPath(f, uid));
+    }
+
+    match /financeDepartures/{uid} {
+      allow create, update: if isVerifiedUser() && validDeparture(uid, request.resource.data);
+    }
+
+    function financeAccess(root, parent) {
+      return ((root == 'profiles' && isOwner(parent) && !exists(departurePath(parent))
+          && isFamilyMember(financeFamily(root, parent)))
+        || (root == 'families' && isFamilyAdult(parent)))
+        && financeMember(financeFamily(root, parent));
+    }
+
+    function financeEditor(root, parent) {
+      return root == 'profiles' || memberRole(parent) == 'owner'
+        || resource.data.createdBy == myMemberId(parent);
+    }
+
+    function financeAudit(root, parent) {
+      let d = request.resource.data;
+      let f = financeFamily(root, parent);
+      return d.scope == (root == 'profiles' ? 'personal' : 'family')
+        && d.updatedAt == request.time && d.version is int
+        && (resource == null
+          ? (d.createdBy == myMemberId(f) && d.createdAt == request.time && d.version == 1)
+          : (financeEditor(root, parent) && unchangedFields(['createdBy', 'createdAt', 'scope'])
+            && d.version == resource.data.version + 1));
+    }
+
+    // Preserve the last actor and time for both void and restore transitions.
+    function financeVoid(root, parent) {
+      let d = request.resource.data;
+      return d.voided is bool && (resource == null
+        ? (!d.voided && d.voidedBy == null && d.voidedAt == null)
+        : (d.voided == resource.data.voided
+          ? unchangedFields(['voidedBy', 'voidedAt'])
+          : (d.voidedBy == myMemberId(financeFamily(root, parent)) && d.voidedAt == request.time)));
+    }
+
+    function financeUUID(id) {
+      return id is string && id.matches('^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$');
+    }
+
+    function financeAmount(n) {
+      return n is int && n >= 1 && n <= 10000000000;
+    }
+
+    function financeCategory(c) {
+      return c in ['housing', 'groceries', 'transport', 'restaurants', 'education',
+        'pets', 'entertainment', 'shopping', 'other'];
+    }
+
+    function financeMonth(m) {
+      return m is string && m.matches('^[0-9]{4}-(0[1-9]|1[0-2])$') && m[0:4] != '0000';
+    }
+
+    function financeFebruary(year) {
+      return year % 400 == 0 || (year % 4 == 0 && year % 100 != 0) ? 29 : 28;
+    }
+
+    function financeDate(day) {
+      return day is string && day.matches('^[0-9]{4}-[0-9]{2}-(0[1-9]|[12][0-9]|3[01])$')
+        && financeMonth(day[0:7])
+        && int(day[8:10]) <= (day[5:7] == '02' ? financeFebruary(int(day[0:4]))
+          : (day[5:7] in ['04','06','09','11'] ? 30 : 31));
+    }
+
+    function financeOccurrence(root, parent, id, d) {
+      let bill = get(/databases/$(database)/documents/$(root)/$(parent)/financeBills/$(d.billId)).data;
+      return d.type == 'expense' && !('goalId' in d)
+        && id == 'bill_' + d.billId + '_' + d.date[0:4] + d.date[5:7]
+        && (resource != null || (!bill.archived && d.monthKey >= bill.dueDate[0:7]
+          && (bill.recurrence == 'monthly'
+            || (bill.recurrence == 'yearly' && d.date[5:7] == bill.dueDate[5:7])
+            || d.monthKey == bill.dueDate[0:7])));
+    }
+
+    function financeTransaction(root, parent, id, d) {
+      return hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt','version',
+          'type','amountQepik','category','title','note','date','monthKey',
+          'voided','voidedBy','voidedAt','billId','goalId'])
+        && d.type in ['income','expense'] && financeAmount(d.amountQepik)
+        && financeCategory(d.category) && isReqString(d.title, 1, 80)
+        && isReqString(d.get('note',''), 0, 300)
+        && financeDate(d.date) && d.monthKey == d.date[0:7]
+        && financeVoid(root, parent)
+        && ('billId' in d
+          ? (financeUUID(d.billId) && financeOccurrence(root, parent, id, d))
+          : (financeUUID(id) && (!('goalId' in d) || (financeUUID(d.goalId)
+            && exists(/databases/$(database)/documents/$(root)/$(parent)/financeGoals/$(d.goalId))))));
+    }
+
+    function financeBudget(id, d) {
+      return hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt','version',
+          'category','monthKey','limitQepik'])
+        && financeCategory(d.category) && financeMonth(d.monthKey)
+        && id == d.category + '_' + d.monthKey && financeAmount(d.limitQepik);
+    }
+
+    function financeBill(id, d) {
+      return financeUUID(id) && hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt',
+          'version','name','amountQepik','dueDate','category','recurrence','archived'])
+        && isReqString(d.name, 1, 80) && financeAmount(d.amountQepik) && financeDate(d.dueDate)
+        && financeCategory(d.category) && d.recurrence in ['none','monthly','yearly']
+        && d.archived is bool && (resource != null || !d.archived);
+    }
+
+    function financeGoal(id, d) {
+      return financeUUID(id) && hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt',
+          'version','name','targetQepik','status'])
+        && isReqString(d.name, 1, 80) && financeAmount(d.targetQepik)
+        && (d.status == 'active' || (resource != null && d.status == 'closed'));
+    }
+
+    // One current progress document per goal, never a cash account. Both
+    // sides must change together. No goal history scan or client-only total.
+    function financeMovement(row) {
+      return row.voided ? 0 : (row.kind == 'deposit' ? row.amountQepik : -row.amountQepik);
+    }
+
+    function financePairedProgress(root, parent, goal, id) {
+      let p = /databases/$(database)/documents/$(root)/$(parent)/financeGoalBalances/$(goal);
+      let after = getAfter(p).data;
+      return after.updatedAt == request.time && after.contributionId == id
+        && after.version == (exists(p) ? get(p).data.version + 1 : 1);
+    }
+
+    function financeProgress(root, parent, goal, d) {
+      let p = /databases/$(database)/documents/$(root)/$(parent)/financeGoals/$(goal)/contributions/$(d.contributionId);
+      let after = getAfter(p).data;
+      let before = exists(p) ? financeMovement(get(p).data) : 0;
+      let saved = resource == null ? 0 : resource.data.savedQepik;
+      return hasNoExtraKeys(['savedQepik','contributionId','version','updatedAt'])
+        && d.updatedAt == request.time && after.updatedAt == request.time
+        && after.version == (exists(p) ? get(p).data.version + 1 : 1)
+        && d.version is int && d.version == (resource == null ? 1 : resource.data.version + 1)
+        && d.savedQepik is int && d.savedQepik >= 0 && d.savedQepik <= 9007199254740991
+        && d.savedQepik == saved + (financeMovement(after) - before);
+    }
+
+    match /{root}/{parent}/financeGoalBalances/{goal} {
+      allow get: if financeAccess(root, parent) && financeUUID(goal);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeUUID(goal)
+        && financeUUID(request.resource.data.contributionId)
+        && financeProgress(root, parent, goal, request.resource.data);
+    }
+
+    function financeContribution(root, parent, goal, id, d) {
+      return financeUUID(goal) && financeUUID(id)
+        && hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt','version',
+          'amountQepik','kind','date','monthKey','voided','voidedBy','voidedAt'])
+        && financeAmount(d.amountQepik) && d.kind in ['deposit','withdrawal']
+        && financeDate(d.date) && d.monthKey == d.date[0:7] && financeVoid(root, parent)
+        && get(/databases/$(database)/documents/$(root)/$(parent)/financeGoals/$(goal)).data.status == 'active';
+    }
+
+    match /{root}/{parent}/financeTransactions/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeTransaction(root, parent, id, request.resource.data);
+    }
+
+    match /{root}/{parent}/financeBudgets/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeBudget(id, request.resource.data);
+      allow delete: if financeAccess(root, parent) && financeEditor(root, parent);
+    }
+
+    match /{root}/{parent}/financeBills/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeBill(id, request.resource.data);
+    }
+
+    match /{root}/{parent}/financeGoals/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeGoal(id, request.resource.data);
+    }
+
+    match /{root}/{parent}/financeGoals/{goal}/contributions/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeContribution(root, parent, goal, id, request.resource.data)
+        && financePairedProgress(root, parent, goal, id);
     }
 
     // =========================================================================
@@ -1693,6 +1950,7 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/families/$(request.resource.data.family_id)/members/$(request.resource.data.member_id));
 
       allow update: if isVerifiedUser()
+        && unlocked(resource.data.family_id)
         && isValidCode(code)
         && isValidInviteCode(request.resource.data, code)
         && resource.data.get('used_at', null) == null
@@ -1726,6 +1984,7 @@ service cloud.firestore {
 
       allow create: if isVerifiedUser()
         && isValidId(familyId)
+        && unlocked(familyId)
         && isValidFamily(request.resource.data, familyId)
         && request.resource.data.created_by == request.auth.uid
         && request.resource.data.created_at == request.time
@@ -1752,6 +2011,7 @@ service cloud.firestore {
         allow create: if isOwner(userId)
           && isValidId(familyId)
           && isValidId(userId)
+          && unlocked(familyId)
           && isValidMemberIndex(request.resource.data, familyId, userId)
           && request.resource.data.status == 'active'
           && request.resource.data.updated_at == request.time
@@ -1782,7 +2042,8 @@ service cloud.firestore {
         allow delete: if isFamilyMember(familyId)
           && isValidId(userId)
           && resource.data.role != 'owner'
-          && (isOwner(userId) || isFamilyOwner(familyId));
+          && (isOwner(userId) || isFamilyOwner(familyId))
+          && queuedDeparture(familyId, userId, resource.data.member_id);
       }
 
       // -----------------------------------------------------------------------
@@ -1821,50 +2082,15 @@ service cloud.firestore {
         allow update: if isVerifiedUser()
           && isValidId(familyId)
           && isValidId(memberId)
+          && unlocked(familyId)
           && isValidMember(request.resource.data, familyId, memberId)
           && request.resource.data.updated_at == request.time
           && unchangedFields(['id', 'family_id', 'created_at'])
           && (
-            // Accept invitation atomically
-            (
-              resource.data.status == 'invited'
-              && resource.data.get('user_id', null) == null
-              && unchangedFields(['role'])
-              && onlyChangedFields(['user_id', 'status', 'joined_at', 'updated_at'])
-              && request.resource.data.user_id == request.auth.uid
-              && request.resource.data.status == 'active'
-              && request.resource.data.joined_at == request.time
-              && isValidMemberIndexAfterAccept(familyId, request.auth.uid, memberId)
-            )
-            // Owner changes a non-owner member's role
-            || (
-              isFamilyOwner(familyId)
-              && resource.data.role != 'owner'
-              && resource.data.status != 'removed'
-              && (request.resource.data.role in ['adult', 'teen', 'child'])
-              && onlyChangedFields(['role', 'updated_at'])
-            )
-            // Owner removes a non-owner member (or invited member)
-            || (
-              isFamilyOwner(familyId)
-              && resource.data.role != 'owner'
-              && unchangedFields(['role'])
-              && onlyChangedFields(['status', 'updated_at'])
-              && request.resource.data.status == 'removed'
-            )
-            // Non-owner leaves family voluntarily
-            || (
-              isFamilyMember(familyId)
-              && resource.data.user_id == request.auth.uid
-              && resource.data.role != 'owner'
-              && unchangedFields(['role'])
-              && onlyChangedFields(['status', 'updated_at'])
-              && request.resource.data.status == 'removed'
-            )
             // Member updates own profile fields (display_name, nickname, about, map_color, avatar)
-            || (
-              isFamilyMember(familyId)
-              && resource.data.user_id == request.auth.uid
+            (
+              resource.data.user_id == request.auth.uid
+              && isFamilyMember(familyId)
               && memberId == myMemberId(familyId)
               && unchangedFields(['role', 'status', 'user_id', 'relationship', 'joined_at'])
               && onlyChangedFields(['display_name', 'nickname', 'about', 'map_color', 'avatar', 'updated_at'])
@@ -1881,6 +2107,47 @@ service cloud.firestore {
                   )
                 )
               )
+            )
+            // Accept invitation atomically
+            || (
+              resource.data.status == 'invited'
+              && resource.data.get('user_id', null) == null
+              && unchangedFields(['role'])
+              && onlyChangedFields(['user_id', 'status', 'joined_at', 'updated_at'])
+              && request.resource.data.user_id == request.auth.uid
+              && request.resource.data.status == 'active'
+              && request.resource.data.joined_at == request.time
+              && isValidMemberIndexAfterAccept(familyId, request.auth.uid, memberId)
+            )
+            // Owner changes a non-owner member's role
+            || (
+              isFamilyOwner(familyId)
+              && resource.data.role != 'owner'
+              && resource.data.status != 'removed'
+              && (request.resource.data.role in ['adult', 'teen', 'child'])
+              && ((resource.data.role == 'adult') == (request.resource.data.role == 'adult')
+                  || (!existsAfter(settingPath(familyId,memberId)) && !existsAfter(pointPath(familyId,memberId))))
+              && onlyChangedFields(['role', 'updated_at'])
+            )
+            // Owner removes a non-owner member (or invited member)
+            || (
+              isFamilyOwner(familyId)
+              && resource.data.role != 'owner'
+              && (resource.data.get('user_id', null) == null
+                || queuedDeparture(familyId, resource.data.user_id, memberId))
+              && unchangedFields(['role'])
+              && onlyChangedFields(['status', 'updated_at'])
+              && request.resource.data.status == 'removed'
+            )
+            // Non-owner leaves family voluntarily
+            || (
+              isFamilyMember(familyId)
+              && resource.data.user_id == request.auth.uid
+              && resource.data.role != 'owner'
+              && queuedDeparture(familyId, request.auth.uid, memberId)
+              && unchangedFields(['role'])
+              && onlyChangedFields(['status', 'updated_at'])
+              && request.resource.data.status == 'removed'
             )
           );
 
@@ -1905,6 +2172,7 @@ service cloud.firestore {
 
         allow update: if isVerifiedUser()
           && isValidId(inviteId)
+          && unlocked(familyId)
           && isValidInvitation(request.resource.data, familyId, inviteId)
           && (
             (
@@ -1938,6 +2206,10 @@ service cloud.firestore {
           && isValidCompositeId(assignmentId)
           && isValidGuardian(request.resource.data, familyId, assignmentId)
           && request.resource.data.assigned_by == request.auth.uid
+          && request.resource.data.guardian_member_id != myMemberId(familyId)
+          && get(memberDocPath(familyId,request.resource.data.guardian_member_id)).data.user_id != request.auth.uid
+          && get(memberDocPath(familyId,request.resource.data.guardian_member_id)).data.status == 'active'
+          && get(memberDocPath(familyId,request.resource.data.child_member_id)).data.status == 'active'
           && request.resource.data.created_at == request.time
           && exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.guardian_member_id))
           && (get(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.guardian_member_id)).data.role in ['owner', 'adult'])
@@ -1945,7 +2217,10 @@ service cloud.firestore {
           && (get(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.child_member_id)).data.role in ['teen', 'child']);
 
         allow update: if false;
-        allow delete: if isFamilyOwner(familyId)
+        allow delete: if (!exists(grantPath(familyId,resource.data.child_member_id))
+            || get(grantPath(familyId,resource.data.child_member_id)).data.guardian_id != resource.data.guardian_member_id
+            || !existsAfter(pointPath(familyId,resource.data.child_member_id)))
+          && (isFamilyOwner(familyId)
           || (
             isFamilyMember(familyId)
             && (
@@ -1953,7 +2228,7 @@ service cloud.firestore {
               || resource.data.child_member_id == myMemberId(familyId)
             )
             && !existsAfter(memberIndexPath(familyId, request.auth.uid))
-          );
+          ));
       }
 
       // -----------------------------------------------------------------------
@@ -1964,6 +2239,7 @@ service cloud.firestore {
 
         allow create, update: if isFamilyOwner(familyId)
           && isValidId(memberId)
+          && memberId != myMemberId(familyId)
           && isValidGuardianMemberIndex(request.resource.data, familyId, memberId)
           && request.resource.data.updated_at == request.time;
 
@@ -2131,103 +2407,78 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       // Location Settings (/families/{familyId}/locationSettings/{memberId})
       // -----------------------------------------------------------------------
+      // One independently verified guardian per youth. No client writes to proof records.
+      match /locationVerifications/{m} {
+        allow get: if isFamilyMember(familyId) && (myMemberId(familyId) == m
+            || (isFamilyAdult(familyId) && isGuardianOf(familyId,m)
+              && (resource == null || resource.data.guardian_uid == request.auth.uid)))
+          && (resource == null || validPair(familyId,m,resource.data));
+      }
+      match /locationGrants/{m} {
+        allow get: if isFamilyMember(familyId) && (isFamilyOwner(familyId) || myMemberId(familyId) == m
+          || (isFamilyAdult(familyId) && isGuardianOf(familyId,m)));
+        allow create, update: if mayGrant(familyId,m);
+        allow delete: if isFamilyAdult(familyId) && resource.data.guardian_id == myMemberId(familyId)
+          && !existsAfter(pointPath(familyId,m));
+      }
       match /locationSettings/{memberId} {
-        allow get: if isFamilyMember(familyId)
-          && isValidId(memberId)
-          && (
-            myMemberId(familyId) == memberId
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, memberId) && resource == null)
-            || (resource != null && canViewAudience(familyId, memberId, resource.data.audience))
-          );
-        allow list: if isFamilyMember(familyId)
-          && (
-            resource.data.user_id == request.auth.uid
-            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
-          );
-
-        allow create: if isFamilyMember(familyId)
-          && isValidId(memberId)
+        allow get: if isFamilyMember(familyId) && (myMemberId(familyId) == memberId
+          || (resource != null && resource.data.state == 'sharing' && (
+            (!('grant_at' in resource.data)
+              && activeLocationMember(familyId,memberId,resource.data.user_id,['adult','owner'])
+              && canViewAudience(familyId,memberId,resource.data.audience))
+            || ('grant_at' in resource.data && currentGrant(familyId,memberId,resource.data,true))
+          )));
+        allow create, update: if isFamilyMember(familyId) && isValidId(memberId)
           && memberId == myMemberId(familyId)
-          && isValidLocationSetting(request.resource.data, familyId, memberId)
+          && isValidLocationSetting(request.resource.data,familyId,memberId)
           && request.resource.data.user_id == request.auth.uid
-          && (
-            request.resource.data.state == 'sharing'
-            || !existsAfter(/databases/$(database)/documents/families/$(familyId)/memberLocations/$(memberId))
-          )
-          && request.resource.data.created_at == request.time
-          && request.resource.data.updated_at == request.time;
-
-        allow update: if isFamilyMember(familyId)
-          && isValidId(memberId)
-          && memberId == myMemberId(familyId)
-          && isValidLocationSetting(request.resource.data, familyId, memberId)
-          && unchangedFields(['member_id', 'family_id', 'user_id', 'created_at'])
-          && (
-            request.resource.data.state == 'sharing'
-            || !existsAfter(/databases/$(database)/documents/families/$(familyId)/memberLocations/$(memberId))
-          )
-          && request.resource.data.updated_at == request.time;
-
-        allow delete: if isFamilyOwner(familyId)
-          || (isFamilyMember(familyId) && memberId == myMemberId(familyId));
+          && (resource == null ? request.resource.data.created_at == request.time
+              : unchangedFields(['member_id','family_id','user_id','created_at']))
+          && request.resource.data.updated_at == request.time
+          && (request.resource.data.state == 'sharing'
+            ? validSharingChoice(familyId,memberId,request.resource.data)
+            : !existsAfter(/databases/$(database)/documents/families/$(familyId)/memberLocations/$(memberId)));
+        allow delete: if isFamilyMember(familyId)
+          && (myMemberId(familyId) == memberId || (isFamilyOwner(familyId)
+            && (getAfter(memberDocPath(familyId,memberId)).data.status == 'removed'
+                || getAfter(memberDocPath(familyId,memberId)).data.role != get(memberDocPath(familyId,memberId)).data.role)))
+          && !existsAfter(pointPath(familyId,memberId));
       }
-
-      // -----------------------------------------------------------------------
-      // Member Live Locations (/families/{familyId}/memberLocations/{memberId})
-      // -----------------------------------------------------------------------
       match /memberLocations/{memberId} {
-        allow get: if isFamilyMember(familyId)
-          && isValidId(memberId)
-          && (
-            myMemberId(familyId) == memberId
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, memberId) && resource == null)
-            || (resource != null && canViewAudience(familyId, memberId, resource.data.audience))
-          );
-        allow list: if isFamilyMember(familyId)
-          && (
-            resource.data.user_id == request.auth.uid
-            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
-          );
-
-        allow create, update: if isFamilyMember(familyId)
-          && isValidId(memberId)
-          && memberId == myMemberId(familyId)
-          && isValidMemberLocation(request.resource.data, familyId, memberId)
-          && request.resource.data.user_id == request.auth.uid
-          && exists(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId))
-          && get(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId)).data.state == 'sharing'
-          && request.resource.data.updated_at == request.time;
-
-        allow delete: if isFamilyOwner(familyId)
-          || (isFamilyMember(familyId) && memberId == myMemberId(familyId));
+        allow get: if isFamilyMember(familyId) && (myMemberId(familyId) == memberId
+          || (resource != null && locationViewer(familyId,memberId,resource.data,false)));
+        allow create, update: if isFamilyMember(familyId) && isValidId(memberId)
+          && memberId == myMemberId(familyId) && request.resource.data.user_id == request.auth.uid
+          && getAfter(settingPath(familyId,memberId)).data.state == 'sharing'
+          && isValidMemberLocation(request.resource.data,familyId,memberId)
+          && request.resource.data.updated_at == request.time
+          && mayPublish(familyId,memberId,request.resource.data,false);
+        allow delete: if isFamilyMember(familyId) && (myMemberId(familyId) == memberId
+          || (isFamilyOwner(familyId) && (!existsAfter(settingPath(familyId,memberId))
+              || !existsAfter(/databases/$(database)/documents/families/$(familyId)/guardians/$(get(grantPath(familyId,memberId)).data.guardian_id + '_' + memberId))))
+          || (isFamilyAdult(familyId) && get(proofPath(familyId,memberId)).data.guardian_uid == request.auth.uid
+            && (!existsAfter(grantPath(familyId,memberId))
+              || getAfter(grantPath(familyId,memberId)).data.granted_at == request.time
+              || !existsAfter(memberIndexPath(familyId,request.auth.uid)))));
       }
-
-      // -----------------------------------------------------------------------
-      // Trips History (/families/{familyId}/trips/{tripId})
-      // -----------------------------------------------------------------------
       match /trips/{tripId} {
-        allow get, list: if isFamilyMember(familyId)
-          && (
-            resource.data.user_id == request.auth.uid
-            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
-          );
-
-        allow create: if isFamilyMember(familyId)
-          && isValidId(tripId)
-          && isValidTrip(request.resource.data, familyId, tripId)
+        allow get, list: if isFamilyMember(familyId) && (
+          resource.data.member_id == myMemberId(familyId)
+          || locationViewer(familyId,resource.data.member_id,resource.data,true));
+        allow create: if isFamilyMember(familyId) && isValidId(tripId)
           && request.resource.data.member_id == myMemberId(familyId)
           && request.resource.data.user_id == request.auth.uid
-          && request.resource.data.created_at == request.time;
-
-        allow update: if isFamilyMember(familyId)
-          && isValidId(tripId)
-          && isValidTrip(request.resource.data, familyId, tripId)
-          && resource.data.member_id == myMemberId(familyId)
+          && request.resource.data.created_at == request.time
+          && mayPublish(familyId,request.resource.data.member_id,request.resource.data,true)
+          && isValidTrip(request.resource.data,familyId,tripId);
+        allow update: if isFamilyMember(familyId) && isValidId(tripId)
           && resource.data.user_id == request.auth.uid
-          && unchangedFields(['id', 'family_id', 'member_id', 'user_id', 'started_at', 'start_lat', 'start_lng', 'created_at']);
-
-        allow delete: if isFamilyOwner(familyId)
-          || (isFamilyMember(familyId) && resource.data.member_id == myMemberId(familyId));
+          && unchangedFields(['id','family_id','member_id','user_id','started_at','start_lat','start_lng','created_at','sharing_at','audience'])
+          && mayPublish(familyId,request.resource.data.member_id,request.resource.data,true)
+          && isValidTrip(request.resource.data,familyId,tripId);
+        allow delete: if isFamilyMember(familyId) && resource.data.member_id == myMemberId(familyId)
+          && resource.data.user_id == request.auth.uid;
       }
 
       // -----------------------------------------------------------------------
@@ -2255,13 +2506,34 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       // Ayla Daily Usage Tracking (/families/{familyId}/aylaUsage/{usageId})
       // -----------------------------------------------------------------------
+      // Shared day/month documents have no user data. Each can only advance
+      // by one alongside the caller's matching personal daily reservation.
+      function linkedUsage(f, day) {
+        let personal = /databases/$(database)/documents/families/$(f)/aylaUsage/$(request.auth.uid + '_' + day);
+        return getAfter(personal).data.updated_at == request.time
+          && getAfter(personal).data.user_id == request.auth.uid;
+      }
+      function reservedUsage(f,day) {
+        let month = day[0:7];
+        return getAfter(/databases/$(database)/documents/families/$(f)/aylaUsage/$(day)).data.updated_at == request.time
+          && getAfter(/databases/$(database)/documents/families/$(f)/aylaUsage/$(month)).data.updated_at == request.time;
+      }
       match /aylaUsage/{usageId} {
+        allow create,update: if isFamilyMember(familyId)
+          && request.resource.data.keys().hasOnly(['day','count','updated_at'])
+          && request.resource.data.day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && usageId in [request.resource.data.day,request.resource.data.day[0:7]]
+          && request.resource.data.updated_at == request.time
+          && request.resource.data.count is int
+          && request.resource.data.count == (resource == null ? 1 : resource.data.count + 1)
+          && linkedUsage(familyId,request.resource.data.day);
         allow get, list: if isFamilyMember(familyId);
 
         allow create: if isFamilyMember(familyId)
           && isValidCompositeId(usageId)
           && isValidAylaUsage(request.resource.data, familyId, usageId)
           && request.resource.data.user_id == request.auth.uid
+          && reservedUsage(familyId,request.resource.data.date)
           && usageId == request.auth.uid + '_' + request.resource.data.date
           && request.resource.data.count == 1
           && request.resource.data.updated_at == request.time;
@@ -2272,6 +2544,7 @@ service cloud.firestore {
           && resource.data.user_id == request.auth.uid
           && unchangedFields(['id', 'family_id', 'user_id', 'date'])
           && request.resource.data.count == resource.data.count + 1
+          && reservedUsage(familyId,request.resource.data.date)
           && request.resource.data.count <= 30
           && request.resource.data.updated_at == request.time;
 
@@ -2282,11 +2555,13 @@ service cloud.firestore {
       // Family Audit Log (/families/{familyId}/auditLog/{logId})
       // -----------------------------------------------------------------------
       match /auditLog/{logId} {
-        allow get, list: if isFamilyOwner(familyId) || isAssignedGuardian(familyId);
+        allow get, list: if (isFamilyOwner(familyId) || isAssignedGuardian(familyId))
+          && resource.data.source != 'money';
 
         allow create: if isVerifiedUser()
           && isValidId(familyId)
           && isValidId(logId)
+          && unlocked(familyId)
           && isValidAuditLog(request.resource.data, familyId, logId)
           && request.resource.data.actor_user_id == request.auth.uid
           && request.resource.data.created_at == request.time
@@ -2528,13 +2803,11 @@ service cloud.firestore {
       // exact same atomic transaction/batch.
       // -----------------------------------------------------------------------
       match /moneyAccounts/{childMemberId} {
-        allow get: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && isValidId(childMemberId) && childMemberId == myMemberId(familyId));
-        allow list: if isFamilyAdult(familyId);
+        allow get: if moneyAccess(familyId, childMemberId);
+        allow list: if false;
 
-        allow create: if isFamilyMember(familyId)
-          && isValidId(childMemberId)
-          && (isFamilyAdult(familyId) || childMemberId == myMemberId(familyId))
+        allow create: if isValidId(childMemberId)
+          && moneyAccess(familyId, childMemberId)
           && isValidMoneyAccount(request.resource.data)
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time
@@ -2551,9 +2824,8 @@ service cloud.firestore {
             )
           );
 
-        allow update: if isFamilyMember(familyId)
-          && isValidId(childMemberId)
-          && (isFamilyAdult(familyId) || childMemberId == myMemberId(familyId))
+        allow update: if isValidId(childMemberId)
+          && moneyAccess(familyId, childMemberId)
           && isValidMoneyAccount(request.resource.data)
           && unchangedFields(['currency', 'createdAt'])
           && request.resource.data.updatedAt == request.time
@@ -2575,25 +2847,21 @@ service cloud.firestore {
       // Append-only: create only when coupled to moneyAccounts in the same batch.
       // -----------------------------------------------------------------------
       match /moneyLedger/{entryId} {
-        allow get, list: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && resource.data.accountMemberId == myMemberId(familyId));
+        allow get, list: if isFamilyMember(familyId) && (memberRole(familyId) in ['child','teen']
+          ? resource.data.accountMemberId == myMemberId(familyId)
+          : moneyGuardian(familyId,resource.data.accountMemberId));
 
-        allow create: if isFamilyMember(familyId)
-          && isValidCompositeId(entryId)
+        allow create: if getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.updatedAt == request.time
+          && (entryId in getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.lastLedgerIds)
+          && (request.resource.data.type == 'allowance' && entryId.matches('.*_.*')
+            ? isValidDeterministicAllowanceLedger(familyId, entryId, request.resource.data)
+            : isValidCompositeId(entryId)
           && isValidMoneyLedgerEntry(request.resource.data)
           && request.resource.data.createdBy == myMemberId(familyId)
           && request.resource.data.createdAt == request.time
-          && existsAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId))
-          && getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.updatedAt == request.time
-          && (entryId in getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.lastLedgerIds)
           && (
-            // 1. Deterministic recurring allowance settlement (adult or own child)
-            (
-              (isFamilyAdult(familyId) || request.resource.data.accountMemberId == myMemberId(familyId))
-              && isValidDeterministicAllowanceLedger(familyId, entryId, request.resource.data)
-            )
             // 2. Paired bucket transfer (child: own spend -> save/give only; adult: any pair)
-            || isValidBucketTransferLedger(familyId, entryId, request.resource.data)
+            (request.resource.data.type in ['transfer_out','transfer_in'] && isValidBucketTransferLedger(familyId, entryId, request.resource.data))
             // 3. Adult reversal of a non-reversal entry (deterministic id rev_<entryId>)
             || isValidReversalLedger(familyId, entryId, request.resource.data)
             // 4. Adult manual entry or request-approval entry (never allowed for children)
@@ -2602,32 +2870,30 @@ service cloud.firestore {
               && request.resource.data.reversalOf == null
               && (request.resource.data.type in ['allowance', 'bonus', 'chore_reward', 'gift', 'spend', 'adjustment', 'refund', 'given'])
               && (
-                request.resource.data.relatedRequestId == null
+                (request.resource.data.relatedRequestId == null && !entryId.matches('.*_.*'))
                 || (
                   entryId == ('req_' + request.resource.data.relatedRequestId)
-                  && exists(purchaseRequestPath(familyId, request.resource.data.relatedRequestId))
-                  && existsAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId))
+                  && get(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.kind in ['purchase','give_out']
                   && get(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.status == 'pending'
                   && getAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.status == 'approved'
                   && getAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.decidedBy == myMemberId(familyId)
                 )
               )
             )
-          );
+          ));
 
         allow update, delete: if false;
       }
 
       // -----------------------------------------------------------------------
       // Allowance Rules (/families/{familyId}/allowanceRules/{ruleId})
-      // Adults manage rules; settlement advances lastSettledPeriod atomically
+      // Assigned guardians manage rules; settlement advances lastSettledPeriod atomically
       // with matching deterministic allowance ledger entries.
       // -----------------------------------------------------------------------
       match /allowanceRules/{ruleId} {
-        allow get, list: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+        allow get, list: if moneyAccess(familyId, resource.data.childMemberId);
 
-        allow create: if isFamilyAdult(familyId)
+        allow create: if isFamilyAdult(familyId) && moneyGuardian(familyId, request.resource.data.childMemberId)
           && isValidId(ruleId)
           && !ruleId.matches('.*_.*')
           && isValidAllowanceRule(request.resource.data)
@@ -2640,14 +2906,16 @@ service cloud.firestore {
             request.time
           );
 
-        allow update: if isFamilyMember(familyId)
-          && isValidId(ruleId)
-          && isValidAllowanceRule(request.resource.data)
-          && unchangedFields(['childMemberId', 'createdBy', 'createdAt'])
+        // Settlement necessarily creates a ledger entry and must pass its
+        // account's authorization gate. Edits require separate authorization.
+        allow update: if isValidId(ruleId)
           && request.resource.data.updatedAt == request.time
           && (
             (
-              isFamilyAdult(familyId)
+              request.resource.data.lastSettledPeriod in [resource.data.lastSettledPeriod, null]
+              && isFamilyAdult(familyId) && moneyGuardian(familyId, resource.data.childMemberId)
+              && unchangedFields(['childMemberId', 'createdBy', 'createdAt'])
+              && isValidAllowanceRule(request.resource.data)
               && (
                 (
                   request.resource.data.frequency == resource.data.frequency
@@ -2665,8 +2933,7 @@ service cloud.firestore {
               )
             )
             || (
-              (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId))
-              && resource.data.active == true
+              resource.data.active == true
               && (resource.data.pausedUntil == null || resource.data.pausedUntil <= request.time)
               && (
                 (
@@ -2685,46 +2952,25 @@ service cloud.firestore {
                 request.resource.data.lastSettledPeriod,
                 request.time
               )
-              && allowanceSettlementBucketPresent(
-                familyId,
-                ruleId,
-                request.resource.data.lastSettledPeriod,
-                resource.data,
-                'spend'
-              )
-              && allowanceSettlementBucketPresent(
-                familyId,
-                ruleId,
-                request.resource.data.lastSettledPeriod,
-                resource.data,
-                'save'
-              )
-              && allowanceSettlementBucketPresent(
-                familyId,
-                ruleId,
-                request.resource.data.lastSettledPeriod,
-                resource.data,
-                'give'
-              )
+              && calcAllowanceBucketMinor(familyId,ruleId,request.resource.data.lastSettledPeriod,resource.data)
             )
           );
 
-        allow delete: if isFamilyAdult(familyId) && isValidId(ruleId);
+        allow delete: if isFamilyAdult(familyId) && moneyGuardian(familyId, resource.data.childMemberId) && isValidId(ruleId);
       }
 
       // -----------------------------------------------------------------------
       // Purchase Requests (/families/{familyId}/purchaseRequests/{requestId})
-      // Pending -> approved/declined ONCE by an adult who is not the requester,
+      // Pending -> approved/declined ONCE by the assigned guardian,
       // with matching ledger & balance deduction in the same atomic batch.
       // -----------------------------------------------------------------------
       match /purchaseRequests/{requestId} {
-        allow get, list: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+        allow get, list: if moneyAccess(familyId, resource.data.childMemberId);
 
         allow create: if isFamilyMember(familyId)
           && isValidId(requestId)
           && isValidPurchaseRequest(request.resource.data)
-          && request.resource.data.childMemberId == myMemberId(familyId)
+          && memberRole(familyId) in ['child','teen'] && request.resource.data.childMemberId == myMemberId(familyId)
           && request.resource.data.status == 'pending'
           && request.resource.data.decidedBy == null
           && request.resource.data.decisionNote == null
@@ -2733,76 +2979,19 @@ service cloud.firestore {
 
         allow update: if isFamilyMember(familyId)
           && isValidId(requestId)
-          && isValidPurchaseRequest(request.resource.data)
           && resource.data.status == 'pending'
-          && (
-            // Child cancels own pending request
-            (
-              resource.data.childMemberId == myMemberId(familyId)
-              && request.resource.data.status == 'cancelled'
-              && onlyChangedFields(['status'])
-            )
-            // Adult declines pending request (not own request)
-            || (
-              isFamilyAdult(familyId)
-              && resource.data.childMemberId != myMemberId(familyId)
-              && request.resource.data.status == 'declined'
+          && (request.resource.data.status == 'cancelled'
+            ? (resource.data.childMemberId == myMemberId(familyId) && memberRole(familyId) in ['child','teen']
+              && onlyChangedFields(['status']))
+            : (memberRole(familyId) in ['owner','adult'] && resource.data.childMemberId != myMemberId(familyId)
               && onlyChangedFields(['status', 'decidedBy', 'decisionNote', 'decidedAt'])
               && request.resource.data.decidedBy == myMemberId(familyId)
+              && isOptString(request.resource.data.decisionNote, 200)
               && request.resource.data.decidedAt == request.time
-            )
-            // Adult approves pending request (not own request) with atomic ledger + balance update
-            || (
-              isFamilyAdult(familyId)
-              && resource.data.childMemberId != myMemberId(familyId)
-              && request.resource.data.status == 'approved'
-              && onlyChangedFields(['status', 'decidedBy', 'decisionNote', 'decidedAt'])
-              && request.resource.data.decidedBy == myMemberId(familyId)
-              && request.resource.data.decidedAt == request.time
-              && existsAfter(moneyAccountPath(familyId, resource.data.childMemberId))
-              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.updatedAt == request.time
-              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.spendMinor >= 0
-              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.saveMinor >= 0
-              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.giveMinor >= 0
-              && (
-                (
-                  resource.data.kind == 'purchase'
-                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId))
-                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId))
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.type == 'spend'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.bucket == 'spend'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.amountMinor == -resource.data.amountMinor
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.accountMemberId == resource.data.childMemberId
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.relatedRequestId == requestId
-                )
-                || (
-                  resource.data.kind == 'give_out'
-                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId))
-                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId))
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.type == 'given'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.bucket == 'give'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.amountMinor == -resource.data.amountMinor
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.accountMemberId == resource.data.childMemberId
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.relatedRequestId == requestId
-                )
-                || (
-                  resource.data.kind == 'bucket_move'
-                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId + '_out'))
-                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId + '_in'))
-                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out'))
-                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in'))
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.type == 'transfer_out'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.bucket == resource.data.fromBucket
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.amountMinor == -resource.data.amountMinor
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.relatedRequestId == requestId
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.type == 'transfer_in'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.bucket == resource.data.toBucket
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.amountMinor == resource.data.amountMinor
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.relatedRequestId == requestId
-                )
-              )
-            )
-          );
+              && (request.resource.data.status == 'declined'
+                ? moneyGuardian(familyId, resource.data.childMemberId)
+                : request.resource.data.status == 'approved'
+                  && approvedDebit(familyId, requestId, resource.data))));
 
         allow delete: if false;
       }
@@ -2811,13 +3000,12 @@ service cloud.firestore {
       // Savings Goals (/families/{familyId}/savingsGoals/{goalId})
       // -----------------------------------------------------------------------
       match /savingsGoals/{goalId} {
-        allow get, list: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+        allow get, list: if moneyAccess(familyId, resource.data.childMemberId);
 
         allow create: if isFamilyMember(familyId)
           && isValidId(goalId)
           && isValidSavingsGoal(request.resource.data)
-          && (isFamilyAdult(familyId) || request.resource.data.childMemberId == myMemberId(familyId))
+          && moneyAccess(familyId, request.resource.data.childMemberId)
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
 
@@ -2825,12 +3013,12 @@ service cloud.firestore {
           && isValidId(goalId)
           && isValidSavingsGoal(request.resource.data)
           && unchangedFields(['childMemberId', 'createdAt'])
-          && (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId))
+          && moneyAccess(familyId, resource.data.childMemberId)
           && request.resource.data.updatedAt == request.time;
 
         allow delete: if isFamilyMember(familyId)
           && isValidId(goalId)
-          && (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId));
+          && moneyAccess(familyId, resource.data.childMemberId);
       }
 
       // -----------------------------------------------------------------------
@@ -2838,21 +3026,8 @@ service cloud.firestore {
       // SOS Events (/families/{familyId}/sosEvents/{sosId})
       // -----------------------------------------------------------------------
       match /sosEvents/{sosId} {
-        allow get: if isFamilyMember(familyId)
-          && isValidId(sosId)
-          && (
-            resource.data.memberId == myMemberId(familyId)
-            || isFamilyOwner(familyId)
-            || (isFamilyAdult(familyId) && resource.data.audienceScope == 'adults')
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.memberId))
-          );
-        allow list: if isFamilyMember(familyId)
-          && (
-            resource.data.memberId == myMemberId(familyId)
-            || isFamilyOwner(familyId)
-            || (isFamilyAdult(familyId) && resource.data.audienceScope == 'adults')
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.memberId))
-          );
+        allow get, list: if isFamilyMember(familyId)
+          && (resource.data.memberId == myMemberId(familyId) || sosRecipient(familyId,resource.data));
 
         allow create: if isFamilyMember(familyId)
           && isValidId(sosId)
@@ -2861,7 +3036,7 @@ service cloud.firestore {
           && request.resource.data.senderRole == memberRole(familyId)
           && request.resource.data.audienceScope == (memberRole(familyId) in ['child', 'teen'] ? 'guardians' : 'adults')
           && request.resource.data.state == 'active'
-          && (request.resource.data.lat == null || isMemberSharingNow(familyId, myMemberId(familyId)))
+          && (request.resource.data.lat == null || validSosFix(familyId,request.resource.data))
           && request.resource.data.createdAt == request.time
           && request.resource.data.resolvedAt == null
           && request.resource.data.resolvedBy == null
@@ -2871,25 +3046,17 @@ service cloud.firestore {
 
         allow update: if isFamilyMember(familyId)
           && isValidId(sosId)
-          && isValidSosEvent(request.resource.data)
           && resource.data.state == 'active'
           && onlyChangedFields(['state', 'resolvedAt', 'resolvedBy'])
           && request.resource.data.resolvedAt == request.time
           && request.resource.data.resolvedBy == myMemberId(familyId)
-          && (
-            (
-              request.resource.data.state == 'cancelled'
-              && resource.data.memberId == myMemberId(familyId)
-            )
-            || (
-              request.resource.data.state == 'resolved'
-              && (
-                resource.data.memberId == myMemberId(familyId)
-                || isFamilyOwner(familyId)
-                || isGuardianOf(familyId, resource.data.memberId)
-              )
-            )
-          );
+          && (resource.data.memberId == myMemberId(familyId)
+            ? request.resource.data.state in ['cancelled','resolved']
+            : request.resource.data.state == 'resolved'
+              && myMemberId(familyId) in resource.data.recipientMemberIds
+              && (resource.data.audienceScope == 'adults' || resource.data.lat == null)
+              && (memberRole(familyId) == 'owner'
+                || (memberRole(familyId) == 'adult' && independentPair(familyId,myMemberId(familyId),resource.data.memberId,request.auth.uid))));
 
         allow delete: if false;
       }
@@ -2945,8 +3112,6 @@ service cloud.firestore {
           && (
             resource.data.memberId == myMemberId(familyId)
             || resource.data.sosMemberId == myMemberId(familyId)
-            || isFamilyOwner(familyId)
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.sosMemberId))
           );
 
         allow create: if isFamilyMember(familyId)
@@ -2956,12 +3121,9 @@ service cloud.firestore {
           && request.resource.data.seenAt == request.time
           && exists(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId))
           && get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.memberId == request.resource.data.sosMemberId
-          && canReceiveSosFrom(
-            familyId,
-            myMemberId(familyId),
-            request.resource.data.sosMemberId,
-            get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.senderRole
-          );
+          && get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.state == 'active'
+          && request.resource.data.sosMemberId != myMemberId(familyId)
+          && sosRecipient(familyId,get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data);
 
         allow update, delete: if false;
       }
@@ -2970,7 +3132,7 @@ service cloud.firestore {
       // Check-ins (/families/{familyId}/checkIns/{checkInId})
       // -----------------------------------------------------------------------
       match /checkIns/{checkInId} {
-        allow get, list: if isFamilyMember(familyId)
+        allow get, list: if isFamilyMember(familyId) && ((resource.data.lat == null && resource.data.placeId == null) || get(memberDocPath(familyId,resource.data.memberId)).data.role in ['adult','owner'])
           && (
             resource.data.memberId == myMemberId(familyId)
             || canViewAudience(familyId, resource.data.memberId, resource.data.audience)
@@ -2979,6 +3141,7 @@ service cloud.firestore {
         allow create: if isFamilyMember(familyId)
           && isValidId(checkInId)
           && isValidCheckIn(request.resource.data, familyId)
+          && (activeLocationMember(familyId,myMemberId(familyId),request.auth.uid,['adult','owner']) || (request.resource.data.placeId == null && request.resource.data.audience == 'guardians'))
           && request.resource.data.memberId == myMemberId(familyId)
           && (request.resource.data.lat == null || isMemberSharingNow(familyId, myMemberId(familyId)))
           && request.resource.data.createdAt == request.time;
@@ -3060,18 +3223,24 @@ service cloud.firestore {
         allow get, list: if isFamilyMember(familyId)
           && (
             resource.data.subjectMemberId == myMemberId(familyId)
-            || (myMemberId(familyId) in resource.data.recipientMemberIds)
+            || (myMemberId(familyId) in resource.data.recipientMemberIds
+              && (resource.data.kind != 'sos' || (isFamilyAdult(familyId)
+                && (isFamilyOwner(familyId) || get(memberDocPath(familyId,resource.data.subjectMemberId)).data.role in ['owner','adult']
+                  || isGuardianOf(familyId,resource.data.subjectMemberId)))))
           );
 
         allow create: if isFamilyMember(familyId)
           && isValidId(alertId)
           && isValidSafetyAlert(request.resource.data)
+          && (request.resource.data.placeId == null || activeLocationMember(familyId,myMemberId(familyId),request.auth.uid,['adult','owner']))
           && request.resource.data.subjectMemberId == myMemberId(familyId)
           && request.resource.data.createdAt == request.time
           && (
             (
               request.resource.data.kind == 'sos'
               && request.resource.data.sosId != null
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.recipientMemberIds == request.resource.data.recipientMemberIds
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.memberId == myMemberId(familyId)
               && existsAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId))
               && getAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.createdAt == request.time
             )

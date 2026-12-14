@@ -12,7 +12,7 @@ import {
 import { BottomSheet } from "@/components/ailem/BottomSheet";
 import { Avatar, Button, IconButton } from "@/components/ailem/primitives";
 import { initials } from "@/features/account/rules";
-import type { Role } from "@/features/account/rules";
+import type { FamilyRole as Role } from "@/integrations/firebase/types";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { SOS_HOLD_DURATION_MS, canResolveSos, sanitizeTelHref } from "./logic";
@@ -33,7 +33,7 @@ export interface SafetyMemberDisplay {
 }
 
 /**
- * Press-and-hold (2 seconds) SOS button with a visible circular progress ring.
+ * Press-and-hold (3 seconds) SOS button with a visible circular progress ring.
  * A short accidental tap never opens or triggers SOS — it shows a quiet hint instead.
  */
 export function SosHoldButton({
@@ -68,12 +68,25 @@ export function SosHoldButton({
   };
 
   useEffect(() => {
+    const interrupt = () => clearHold();
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") interrupt();
+    };
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", interrupt);
+    document.addEventListener("visibilitychange", interrupt);
     return () => {
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("blur", interrupt);
+      document.removeEventListener("visibilitychange", interrupt);
       clearHold();
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
     };
   }, []);
 
+  useEffect(() => {
+    if (activeSos) clearHold();
+  }, [activeSos]);
   if (activeSos) {
     return (
       <button
@@ -89,7 +102,7 @@ export function SosHoldButton({
   }
 
   const startHold = () => {
-    if (holding) return;
+    if (startRef.current !== null) return;
     completedRef.current = false;
     setShowTapHint(false);
     setHolding(true);
@@ -110,12 +123,17 @@ export function SosHoldButton({
     timerRef.current = setTimeout(() => {
       completedRef.current = true;
       clearHold();
+      try {
+        navigator.vibrate?.(35);
+      } catch {
+        /* Optional device feedback. */
+      }
       onHoldComplete();
     }, holdDurationMs);
   };
 
   const endHold = () => {
-    if (!holding) return;
+    if (startRef.current === null) return;
     const wasCompleted = completedRef.current;
     clearHold();
     if (!wasCompleted) {
@@ -139,10 +157,27 @@ export function SosHoldButton({
           if (e.button !== 0 && e.pointerType === "mouse") return;
           startHold();
         }}
+        onPointerMove={(e) => {
+          // Touch capture can keep events on this button after the finger slides off.
+          if (startRef.current === null || e.pointerType === "mouse") return;
+          const box = e.currentTarget.getBoundingClientRect();
+          if (
+            e.clientX < box.left ||
+            e.clientX > box.right ||
+            e.clientY < box.top ||
+            e.clientY > box.bottom
+          ) {
+            endHold();
+          }
+        }}
+        onLostPointerCapture={endHold}
         onPointerUp={endHold}
         onPointerLeave={endHold}
         onPointerCancel={endHold}
+        onBlur={endHold}
+        style={{ touchAction: "none" }}
         onKeyDown={(e) => {
+          if (e.key === "Escape") endHold();
           if ((e.key === " " || e.key === "Enter") && !e.repeat) {
             e.preventDefault();
             startHold();
@@ -204,7 +239,7 @@ export function SosHoldButton({
 }
 
 /**
- * Confirmation sheet shown only after a full 2-second hold.
+ * Confirmation sheet shown only after a full 3-second hold.
  * Always shows "In an emergency call 112 first." with a tap-to-call link first.
  */
 export function SosConfirmSheet({
@@ -221,12 +256,18 @@ export function SosConfirmSheet({
   onSent: (sosId: string) => void;
 }) {
   const { t } = useT();
+  const [practice, setPractice] = useState<"hold" | "done" | null>(null);
+  const [quiet, setQuiet] = useState(false);
+  const [accepted, setAccepted] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) {
+      setPractice(null);
+      setQuiet(false);
+      setAccepted(null);
       setNote("");
       setErrorCode(null);
       setBusy(false);
@@ -237,10 +278,18 @@ export function SosConfirmSheet({
     if (busy) return;
     setBusy(true);
     setErrorCode(null);
-    const res = await triggerSosApi(familyId, note);
+    const res = await triggerSosApi(familyId, quiet ? "" : note);
     setBusy(false);
     if (!res.ok) {
       setErrorCode(res.code);
+      return;
+    }
+    if (!res.sosId || !Number.isInteger(res.recipientCount) || res.recipientCount < 0) {
+      setErrorCode("unconfirmed");
+      return;
+    }
+    if (quiet || !res.recipientCount) {
+      setAccepted(res.recipientCount ? t("m6.sos.activeSubtitle") : t("m6.sos.empty"));
       return;
     }
     onSent(res.sosId);
@@ -248,103 +297,168 @@ export function SosConfirmSheet({
   };
 
   return (
-    <BottomSheet open={open} onClose={onClose} label={t("m6.sos.confirmTitle")} initial="half">
-      <div className="space-y-4 pb-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-900">
-              <ShieldAlert className="size-5" aria-hidden />
-            </span>
-            <div>
-              <h2 className="text-lg font-extrabold text-ink">{t("m6.sos.confirmTitle")}</h2>
-              <p className="text-xs text-muted-foreground">{t("m6.honesty.inApp")}</p>
-            </div>
-          </div>
-          <IconButton icon={X} label={t("sheet.close")} onClick={onClose} />
+    <BottomSheet
+      open={open}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      label={practice ? t("m6.sos.practice") : t("m6.sos.confirmTitle")}
+      initial="half"
+    >
+      {practice ? (
+        <div className="space-y-4 text-center pb-6" data-testid="practice-sos">
+          <h2 className="font-extrabold text-lg">{t("m6.sos.practice")}</h2>
+          <p role="status">
+            {practice === "done" ? t("m6.sos.rehearsed") : t("m6.sos.practiceHint")}
+          </p>
+          {practice === "hold" && (
+            <SosHoldButton
+              activeSos={null}
+              onHoldComplete={() => setPractice("done")}
+              onOpenActive={() => {}}
+            />
+          )}
+          <Button variant="soft" onClick={onClose}>
+            {t("sheet.close")}
+          </Button>
         </div>
-
-        {/* Mandatory 112 first card */}
-        <div
-          data-testid="sos-112-notice"
-          className="rounded-2xl border border-amber-700/35 bg-amber-50/90 p-3.5"
-        >
-          <p className="text-sm font-bold text-amber-950">{t("m6.honesty.call112")}</p>
-          <a
-            href="tel:112"
-            data-testid="sos-call-112-link"
-            className="pressable mt-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-amber-800 px-4 text-sm font-bold text-white"
-          >
-            <Phone className="size-4" aria-hidden />
-            {t("m6.sos.call112")}
-          </a>
+      ) : accepted ? (
+        <div className="space-y-4 pb-6">
+          <p role="status" className="text-sm">
+            {accepted}
+          </p>
+          <Button variant="soft" onClick={onClose}>
+            {t("sheet.close")}
+          </Button>
         </div>
-
-        {/* Honest sharing state */}
-        <div className="flex items-center gap-2 rounded-2xl bg-surface px-3.5 py-2.5 text-xs text-muted-foreground">
-          <MapPin className="size-4 shrink-0 text-forest" aria-hidden />
-          <span>
-            {isSharingLocation ? t("m6.sos.locationIncluded") : t("m6.sos.locationNotShared")}
-          </span>
-        </div>
-
-        <div>
-          <label htmlFor="sos-note-input" className="mb-1.5 block text-xs font-bold text-ink">
-            {t("m6.sos.noteLabel")}
-          </label>
-          <textarea
-            id="sos-note-input"
-            value={note}
-            onChange={(e) => setNote(e.target.value.slice(0, 200))}
-            maxLength={200}
-            rows={2}
-            placeholder={t("m6.sos.notePlaceholder")}
-            className="w-full rounded-2xl border border-hairline bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-muted-foreground focus:border-forest focus:outline-none"
-          />
-          <p className="mt-1 text-right text-[11px] text-muted-foreground">{note.length}/200</p>
-        </div>
-
-        {errorCode && (
-          <div
-            role="alert"
-            data-testid="sos-error-banner"
-            className="rounded-2xl border border-amber-800/40 bg-amber-50 p-3 text-xs font-semibold text-amber-950"
-          >
-            <div className="flex items-start gap-2">
-              <WifiOff className="mt-0.5 size-4 shrink-0 text-amber-800" aria-hidden />
-              <div>
-                <p>
-                  {errorCode === "sos_rate_limited"
-                    ? t("m6.sos.rateLimited")
-                    : t("m6.sos.offlineError")}
-                </p>
-                <a
-                  href="tel:112"
-                  className="mt-1.5 inline-flex items-center gap-1 font-extrabold underline"
-                >
-                  <Phone className="size-3.5" aria-hidden />
-                  {t("m6.sos.call112")}
-                </a>
+      ) : (
+        <>
+          <div className="space-y-4 pb-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-900">
+                  <ShieldAlert className="size-5" aria-hidden />
+                </span>
+                <div>
+                  <h2 className="text-lg font-extrabold text-ink">{t("m6.sos.confirmTitle")}</h2>
+                  <p className="text-xs text-muted-foreground">{t("m6.honesty.inApp")}</p>
+                </div>
               </div>
+              <IconButton
+                icon={X}
+                label={t("sheet.close")}
+                onClick={() => {
+                  if (!busy) onClose();
+                }}
+              />
             </div>
-          </div>
-        )}
 
-        <div className="flex flex-col gap-2.5 sm:flex-row">
-          <Button
-            variant="primary"
-            icon={ShieldAlert}
-            disabled={busy}
-            onClick={() => void submit()}
-            className="min-h-12 flex-1"
-            data-testid="sos-send-family-btn"
-          >
-            {busy ? t("m6.sos.sending") : t("m6.sos.sendFamily")}
-          </Button>
-          <Button variant="soft" onClick={onClose} className="min-h-12">
-            {t("acct.cancel")}
-          </Button>
-        </div>
-      </div>
+            {/* Mandatory 112 first card */}
+            <div
+              data-testid="sos-112-notice"
+              className="rounded-2xl border border-amber-700/35 bg-amber-50/90 p-3.5"
+            >
+              <p className="text-sm font-bold text-amber-950">{t("m6.honesty.call112")}</p>
+              <a
+                href="tel:112"
+                data-testid="sos-call-112-link"
+                className="pressable mt-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-amber-800 px-4 text-sm font-bold text-white"
+              >
+                <Phone className="size-4" aria-hidden />
+                {t("m6.sos.call112")}
+              </a>
+            </div>
+
+            {/* Honest sharing state */}
+            <div className="flex items-center gap-2 rounded-2xl bg-surface px-3.5 py-2.5 text-xs text-muted-foreground">
+              <MapPin className="size-4 shrink-0 text-forest" aria-hidden />
+              <span>
+                {isSharingLocation ? t("m6.sos.locationIncluded") : t("m6.sos.locationNotShared")}
+              </span>
+            </div>
+
+            <label className="flex min-h-11 items-center gap-3 text-sm font-semibold">
+              <input
+                type="checkbox"
+                checked={quiet}
+                disabled={busy}
+                onChange={(e) => setQuiet(e.target.checked)}
+              />
+              {t("m6.sos.quiet")}
+            </label>
+            {!quiet && (
+              <div>
+                <label htmlFor="sos-note-input" className="mb-1.5 block text-xs font-bold text-ink">
+                  {t("m6.sos.noteLabel")}
+                </label>
+                <textarea
+                  id="sos-note-input"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value.slice(0, 200))}
+                  maxLength={200}
+                  rows={2}
+                  placeholder={t("m6.sos.notePlaceholder")}
+                  className="w-full rounded-2xl border border-hairline bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-muted-foreground focus:border-forest focus:outline-none"
+                />
+                <p className="mt-1 text-right text-[11px] text-muted-foreground">
+                  {note.length}/200
+                </p>
+              </div>
+            )}
+
+            {errorCode && (
+              <div
+                role="alert"
+                data-testid="sos-error-banner"
+                className="rounded-2xl border border-amber-800/40 bg-amber-50 p-3 text-xs font-semibold text-amber-950"
+              >
+                <div className="flex items-start gap-2">
+                  <WifiOff className="mt-0.5 size-4 shrink-0 text-amber-800" aria-hidden />
+                  <div>
+                    <p>
+                      {errorCode === "sos_rate_limited"
+                        ? t("m6.sos.rateLimited")
+                        : t("m6.sos.offlineError")}
+                    </p>
+                    <a
+                      href="tel:112"
+                      className="mt-1.5 inline-flex items-center gap-1 font-extrabold underline"
+                    >
+                      <Phone className="size-3.5" aria-hidden />
+                      {t("m6.sos.call112")}
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2.5 sm:flex-row">
+              <Button
+                variant="primary"
+                icon={ShieldAlert}
+                disabled={busy}
+                onClick={() => void submit()}
+                className="min-h-12 flex-1"
+                data-testid="sos-send-family-btn"
+              >
+                {busy ? t("m6.sos.sending") : t("m6.sos.sendFamily")}
+              </Button>
+              <Button variant="soft" disabled={busy} onClick={onClose} className="min-h-12">
+                {t("acct.cancel")}
+              </Button>
+            </div>
+            <Button
+              variant="soft"
+              disabled={busy}
+              onClick={() => setPractice("hold")}
+              className="w-full min-h-12"
+              data-testid="sos-practice-btn"
+            >
+              {t("m6.sos.practice")}
+            </Button>
+          </div>
+        </>
+      )}
     </BottomSheet>
   );
 }
@@ -398,7 +512,9 @@ export function ActiveSosSheet({
             </span>
             <div>
               <h2 className="text-lg font-extrabold text-ink">{t("m6.sos.activeTitle")}</h2>
-              <p className="text-xs text-muted-foreground">{t("m6.sos.activeSubtitle")}</p>
+              <p className="text-xs text-muted-foreground">
+                {sos.recipientMemberIds.length ? t("m6.sos.activeSubtitle") : t("m6.sos.empty")}
+              </p>
             </div>
           </div>
           <IconButton icon={X} label={t("sheet.close")} onClick={onClose} />
@@ -454,7 +570,7 @@ export function ActiveSosSheet({
 
         {error && (
           <p role="alert" className="text-xs font-semibold text-amber-900">
-            {t("m6.sos.offlineError")}
+            {t("m6.sos.actionError")}
           </p>
         )}
 
@@ -508,6 +624,7 @@ export function SosRecipientBanner({
   onViewOnMap?: (lat: number, lng: number, memberId: string) => void;
 }) {
   const { t, lang } = useT();
+  const [actionError, setActionError] = useState(false);
   const [ackBusy, setAckBusy] = useState(false);
   const [ackDone, setAckDone] = useState(alreadySeen);
   const [resolveBusy, setResolveBusy] = useState(false);
@@ -527,15 +644,23 @@ export function SosRecipientBanner({
   const handleAck = async () => {
     if (ackBusy || ackDone) return;
     setAckBusy(true);
-    const res = await acknowledgeSosReceipt(familyId, sos.id, sos.memberId, myMemberId);
-    setAckBusy(false);
-    if (res.ok) setAckDone(true);
+    setActionError(false);
+    try {
+      const res = await acknowledgeSosReceipt(familyId, sos.id, sos.memberId, myMemberId);
+      if (res.ok) setAckDone(true);
+      else setActionError(true);
+    } catch {
+      setActionError(true);
+    } finally {
+      setAckBusy(false);
+    }
   };
 
   const handleResolve = async () => {
     if (resolveBusy) return;
     setResolveBusy(true);
-    await resolveSosApi(familyId, sos.id);
+    const res = await resolveSosApi(familyId, sos.id);
+    setActionError(!res.ok);
     setResolveBusy(false);
   };
 
@@ -545,6 +670,7 @@ export function SosRecipientBanner({
       data-testid={`sos-recipient-banner-${sos.id}`}
       className="pointer-events-auto rounded-3xl border-2 border-amber-700/50 bg-card p-4 shadow-xl"
     >
+      {actionError && <p role="alert">{t("m6.sos.actionError")}</p>}
       <div className="flex items-start gap-3">
         <Avatar initials={initials(senderName)} size={44} />
         <div className="min-w-0 flex-1">

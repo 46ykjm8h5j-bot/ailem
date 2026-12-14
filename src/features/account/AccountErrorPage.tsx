@@ -1,3 +1,4 @@
+import { ClosureStatus } from "./PrivacyActions";
 import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { Button } from "@/components/ailem/primitives";
 import { useT } from "@/i18n";
@@ -7,6 +8,7 @@ export function AccountErrorPage({ reset }: ErrorComponentProps) {
   const router = useRouter();
   return (
     <AccountFrame>
+      <ClosureStatus />
       <AccountTitle>{t("acct.error.generic")}</AccountTitle>
       <Button
         className="w-full"

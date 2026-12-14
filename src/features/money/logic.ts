@@ -146,6 +146,8 @@ export function applyLedgerDeltas(
     else give += d.amountMinor;
   }
 
+  if ([spend, save, give].some((n) => !Number.isSafeInteger(n) || Math.abs(n) > MAX_SAFE_MINOR))
+    throw new Error("invalid_amount");
   const anyNegative = spend < 0 || save < 0 || give < 0;
   const ownerAdjustmentOnly =
     actorRole === "owner" && deltas.length === 1 && deltas[0]?.type === "adjustment";
@@ -161,12 +163,19 @@ export function verifyAccountMatchesLedger(
   account: Pick<MoneyAccount, "spendMinor" | "saveMinor" | "giveMinor">,
   entries: ReadonlyArray<Pick<MoneyLedgerEntry, "bucket" | "amountMinor">>,
 ): { ok: boolean; expected: { spendMinor: number; saveMinor: number; giveMinor: number } } {
-  const expected = { spendMinor: 0, saveMinor: 0, giveMinor: 0 };
+  // Ledger order is not guaranteed. Intermediate sums can exceed the
+  // safe number range even if the final account balance fits.
+  const totals = { spend: 0n, save: 0n, give: 0n };
   for (const entry of entries) {
-    if (entry.bucket === "spend") expected.spendMinor += entry.amountMinor;
-    else if (entry.bucket === "save") expected.saveMinor += entry.amountMinor;
-    else expected.giveMinor += entry.amountMinor;
+    if (!Number.isSafeInteger(entry.amountMinor)) throw new Error("invalid_amount");
+    totals[entry.bucket] += BigInt(entry.amountMinor);
   }
+  const expected = {
+    spendMinor: Number(totals.spend),
+    saveMinor: Number(totals.save),
+    giveMinor: Number(totals.give),
+  };
+  if (!Object.values(expected).every(Number.isSafeInteger)) throw new Error("invalid_amount");
   return {
     ok:
       account.spendMinor === expected.spendMinor &&

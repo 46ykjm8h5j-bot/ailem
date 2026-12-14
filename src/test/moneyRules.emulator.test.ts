@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   assertFails,
   assertSucceeds,
@@ -8,6 +8,11 @@ import {
   type RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
 import {
+  collection,
+  query,
+  where,
+  getDocs,
+  deleteDoc,
   doc,
   getDoc,
   serverTimestamp,
@@ -66,38 +71,6 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       const now = Timestamp.fromDate(new Date("2026-12-12T10:00:00Z"));
-      await setDoc(doc(db, `families/${familyId}/memberByUid/${ownerUid}`), {
-        user_id: ownerUid,
-        family_id: familyId,
-        member_id: ownerMemberId,
-        role: "owner",
-        status: "active",
-        updated_at: now,
-      });
-      await setDoc(doc(db, `families/${familyId}/memberByUid/${adultUid}`), {
-        user_id: adultUid,
-        family_id: familyId,
-        member_id: adultMemberId,
-        role: "adult",
-        status: "active",
-        updated_at: now,
-      });
-      await setDoc(doc(db, `families/${familyId}/memberByUid/${child1Uid}`), {
-        user_id: child1Uid,
-        family_id: familyId,
-        member_id: child1MemberId,
-        role: "child",
-        status: "active",
-        updated_at: now,
-      });
-      await setDoc(doc(db, `families/${familyId}/memberByUid/${child2Uid}`), {
-        user_id: child2Uid,
-        family_id: familyId,
-        member_id: child2MemberId,
-        role: "child",
-        status: "active",
-        updated_at: now,
-      });
       await setDoc(doc(db, `families/${familyId}/moneyAccounts/${child1MemberId}`), {
         currency: "AZN",
         spendMinor: 2000,
@@ -132,6 +105,39 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
         decidedAt: null,
         createdAt: now,
       });
+      for (const [id, uid, role] of [
+        [adultMemberId, adultUid, "adult"],
+        [ownerMemberId, ownerUid, "owner"],
+        [child1MemberId, child1Uid, "child"],
+        [child2MemberId, child2Uid, "child"],
+        ["other", "ordinary", "adult"],
+      ]) {
+        const member = {
+          member_id: id,
+          user_id: uid,
+          role,
+          status: "active",
+          family_id: familyId,
+          updated_at: now,
+        };
+        await setDoc(doc(db, "families/fam1/members/" + id), member);
+        await setDoc(doc(db, "families/fam1/memberByUid/" + uid), member);
+      }
+      await setDoc(doc(db, "families/fam1/guardians/m-adult_m-child1"), {
+        guardian_member_id: adultMemberId,
+        assigned_by: ownerUid,
+        child_member_id: child1MemberId,
+        created_at: now,
+      });
+      await setDoc(doc(db, "families/fam1/savingsGoals/goal"), {
+        childMemberId: child1MemberId,
+        title: "Book",
+        bucket: "save",
+        savedMinor: 0,
+        targetMinor: 100,
+        createdAt: now,
+        updatedAt: now,
+      });
       const currentDate = new Date();
       await setDoc(doc(db, `families/${familyId}/allowanceRules/rule1`), {
         childMemberId: child1MemberId,
@@ -154,6 +160,374 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
   const authed = (uid: string) =>
     testEnv.authenticatedContext(uid, { email_verified: true }).firestore();
 
+  const root = "families/fam1/";
+  const account = "moneyAccounts/m-child1";
+  const records = [
+    account,
+    "moneyLedger/seed1",
+    "purchaseRequests/req1",
+    "allowanceRules/rule1",
+    "savingsGoals/goal",
+  ];
+  it.each([ownerUid, "ordinary", child2Uid, outsiderUid])(
+    "denies all child records and decisions to %s",
+    async (uid) => {
+      const db = authed(uid);
+      for (const path of records) await assertFails(getDoc(doc(db, root + path)));
+      await assertFails(
+        updateDoc(doc(db, root + "purchaseRequests/req1"), {
+          status: "declined",
+          decidedBy: uid === ownerUid ? ownerMemberId : "other",
+          decidedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(deleteDoc(doc(db, root + "allowanceRules/rule1")));
+    },
+  );
+  it("guardian queries only the assigned child and loses access when revoked", async () => {
+    const db = authed(adultUid);
+    for (const path of records) await assertSucceeds(getDoc(doc(db, root + path)));
+    for (const name of ["purchaseRequests", "moneyLedger", "savingsGoals", "allowanceRules"]) {
+      const ref = collection(db, root + name);
+      await assertFails(getDocs(ref));
+      const field = name === "moneyLedger" ? "accountMemberId" : "childMemberId";
+      expect(
+        (await assertSucceeds(getDocs(query(ref, where(field, "==", child1MemberId))))).size,
+      ).toBe(1);
+      await assertFails(getDocs(query(ref, where(field, "==", child2MemberId))));
+    }
+    await testEnv.withSecurityRulesDisabled(async (ctx) =>
+      deleteDoc(doc(ctx.firestore(), root + "guardians/m-adult_m-child1")),
+    );
+    for (const path of records) await assertFails(getDoc(doc(db, root + path)));
+    await assertFails(
+      updateDoc(doc(db, root + "purchaseRequests/req1"), {
+        status: "declined",
+        decidedBy: adultMemberId,
+        decidedAt: serverTimestamp(),
+      }),
+    );
+  });
+  it("assigned guardian can create a current rule but cannot backdate it", async () => {
+    const db = authed(adultUid);
+    const ref = doc(db, root + "allowanceRules/fresh");
+    const data = {
+      ...(await getDoc(doc(db, root + "allowanceRules/rule1"))).data(),
+      createdBy: adultMemberId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastSettledPeriod: null,
+    };
+    await assertFails(setDoc(ref, { ...data, startPeriod: shiftUtcWeeks(new Date(), -1) }));
+    await assertSucceeds(setDoc(ref, { ...data, startPeriod: formatIsoWeekPeriod(new Date()) }));
+    await assertFails(
+      updateDoc(ref, { startPeriod: shiftUtcWeeks(new Date(), -1), updatedAt: serverTimestamp() }),
+    );
+  });
+  it("first weekly payment on the scheduled day works for the assigned guardian", async () => {
+    const db = authed(adultUid),
+      now = new Date(),
+      period = formatIsoWeekPeriod(now);
+    const data = (await getDoc(doc(db, root + "allowanceRules/rule1"))).data();
+    await assertSucceeds(
+      setDoc(doc(db, root + "allowanceRules/first"), {
+        ...data,
+        createdBy: adultMemberId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        dayOfWeek: now.getUTCDay() || 7,
+        lastSettledPeriod: null,
+        startPeriod: period,
+      }),
+    );
+    await assertSucceeds(
+      buildSettlementBatch(db, "first", period, undefined, adultMemberId).commit(),
+    );
+  });
+  it("guardian settles the weekly payment including audit and three rounded shares", async () => {
+    const db = authed(adultUid),
+      period = formatIsoWeekPeriod(new Date());
+    await testEnv.withSecurityRulesDisabled(async (ctx) =>
+      updateDoc(doc(ctx.firestore(), root + "allowanceRules/rule1"), { amountMinor: 1003 }),
+    );
+    await assertSucceeds(
+      buildSettlementBatch(db, "rule1", period, undefined, adultMemberId, 703).commit(),
+    );
+    expect((await getDoc(doc(db, root + account))).data()).toMatchObject({
+      spendMinor: 2703,
+      saveMinor: 1200,
+      giveMinor: 600,
+    });
+  });
+  it("a bad split or wrong balance rolls back the ledger, balance and cursor", async () => {
+    const db = authed(child1Uid),
+      period = formatIsoWeekPeriod(new Date());
+    await assertFails(
+      buildSettlementBatch(db, "rule1", period, undefined, child1MemberId, 701, 199).commit(),
+    );
+    await assertFails(
+      buildSettlementBatch(db, "rule1", period, { spend: 2001, save: 1000, give: 500 }).commit(),
+    );
+    expect((await getDoc(doc(db, root + account))).data()?.["spendMinor"]).toBe(2000);
+    expect(
+      (await getDoc(doc(db, root + "allowanceRules/rule1"))).data()?.["lastSettledPeriod"],
+    ).toBe(shiftUtcWeeks(new Date(), -1));
+    expect(
+      (
+        await getDocs(
+          query(
+            collection(db, root + "moneyLedger"),
+            where("accountMemberId", "==", child1MemberId),
+          ),
+        )
+      ).size,
+    ).toBe(1);
+    await assertSucceeds(buildSettlementBatch(db, "rule1", period).commit());
+  });
+  it("two clients racing for one period produce exactly one payment", async () => {
+    const period = formatIsoWeekPeriod(new Date());
+    const results = await Promise.allSettled(
+      [1, 2].map(() => buildSettlementBatch(authed(child1Uid), "rule1", period).commit()),
+    );
+    expect(results.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    const db = authed(child1Uid);
+    expect((await getDoc(doc(db, root + account))).data()).toMatchObject({
+      spendMinor: 2700,
+      saveMinor: 1200,
+      giveMinor: 600,
+    });
+    expect(
+      (
+        await getDocs(
+          query(
+            collection(db, root + "moneyLedger"),
+            where("accountMemberId", "==", child1MemberId),
+          ),
+        )
+      ).size,
+    ).toBe(4);
+  });
+  it("guardian approval of a bucket move requires both legs and a matching account", async () => {
+    const db = authed(adultUid);
+    const path = root + "purchaseRequests/req1";
+    await testEnv.withSecurityRulesDisabled(async (ctx) =>
+      updateDoc(doc(ctx.firestore(), path), {
+        kind: "bucket_move",
+        fromBucket: "save",
+        toBucket: "spend",
+      }),
+    );
+    const batch = writeBatch(db);
+    const ids = ["req_req1_out", "req_req1_in"];
+    for (const outgoing of [true, false])
+      batch.set(doc(db, root + "moneyLedger/" + ids[outgoing ? 0 : 1]), {
+        type: outgoing ? "transfer_out" : "transfer_in",
+        amountMinor: outgoing ? -800 : 800,
+        createdAt: serverTimestamp(),
+        createdBy: adultMemberId,
+        note: "",
+        bucket: outgoing ? "save" : "spend",
+        accountMemberId: child1MemberId,
+        relatedRequestId: "req1",
+        reversalOf: null,
+      });
+    batch.update(doc(db, path), {
+      status: "approved",
+      decidedBy: adultMemberId,
+      decidedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, root + account), {
+      lastLedgerIds: ids,
+      spendMinor: 2800,
+      saveMinor: 200,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, root + "auditLog/move"), {
+      id: "move",
+      family_id: familyId,
+      actor_user_id: adultUid,
+      actor_member_id: adultMemberId,
+      source: "money",
+      action: "money_request_decided",
+      target_type: "purchase_request",
+      target_id: "req1",
+      detail: "approved",
+      created_at: serverTimestamp(),
+    });
+    await assertSucceeds(batch.commit());
+    await assertFails(getDoc(doc(authed(ownerUid), root + "auditLog/move")));
+  });
+
+  it("rejects pre-creation payment even inside the first month", async () => {
+    const prev = shiftUtcMonths(new Date(), -1);
+    await seedMonthlyRule("late", { startPeriod: prev, lastSettledPeriod: null });
+    await testEnv.withSecurityRulesDisabled((ctx) =>
+      updateDoc(doc(ctx.firestore(), root + "allowanceRules/late"), {
+        createdAt: Timestamp.fromDate(new Date(prev + "-02T10:00:00Z")),
+      }),
+    );
+    await assertFails(buildSettlementBatch(authed(child1Uid), "late", prev).commit());
+  });
+
+  it("assigned teen and guardian can read a teen account, an inactive assignment cannot", async () => {
+    for (const status of ["active", "removed"]) {
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        for (const path of ["members/m-child1", "memberByUid/uid-child1"])
+          await updateDoc(doc(db, root + path), { role: "teen", status });
+      });
+      for (const uid of [adultUid, child1Uid]) {
+        const read = getDoc(doc(authed(uid), root + account));
+        if (status === "active") await assertSucceeds(read);
+        else await assertFails(read);
+      }
+    }
+  });
+  it("guardian can pay a new account, excluding zero-value buckets", async () => {
+    const period = formatIsoWeekPeriod(new Date());
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await deleteDoc(doc(db, root + account));
+      await deleteDoc(doc(db, root + "moneyLedger/seed1"));
+      await updateDoc(doc(db, root + "allowanceRules/rule1"), {
+        split: { spendPct: 0, savePct: 80, givePct: 20 },
+        amountMinor: 1,
+      });
+    });
+    const db = authed(adultUid),
+      batch = writeBatch(db),
+      id = "rule1_" + period + "_save";
+    batch.set(doc(db, root + account), {
+      currency: "AZN",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      spendMinor: 0,
+      saveMinor: 1,
+      giveMinor: 0,
+      lastLedgerIds: [id],
+    });
+    batch.set(doc(db, root + "moneyLedger/" + id), {
+      type: "allowance",
+      bucket: "save",
+      createdBy: adultMemberId,
+      accountMemberId: child1MemberId,
+      amountMinor: 1,
+      createdAt: serverTimestamp(),
+      note: period,
+      relatedRequestId: null,
+      reversalOf: null,
+    });
+    batch.update(doc(db, root + "allowanceRules/rule1"), {
+      lastSettledPeriod: period,
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(batch.commit());
+  });
+
+  it.each(["gift", "chore_reward", "adjustment"] as const)(
+    "records an assigned guardian's %s with exactly one matching balance change",
+    async (type) => {
+      const uid = adultUid;
+      const post = (user: string, actor: string) => {
+        const db = authed(user),
+          batch = writeBatch(db);
+        batch.set(doc(db, root + "moneyLedger/testentry"), {
+          accountMemberId: child1MemberId,
+          createdBy: actor,
+          amountMinor: 101,
+          createdAt: serverTimestamp(),
+          bucket: "spend",
+          note: "",
+          type,
+          relatedRequestId: null,
+          reversalOf: null,
+        });
+        batch.update(doc(db, root + account), {
+          spendMinor: 2101,
+          lastLedgerIds: ["testentry"],
+          updatedAt: serverTimestamp(),
+        });
+        return batch.commit();
+      };
+      await assertFails(post("ordinary", "other"));
+      await assertFails(post(ownerUid, ownerMemberId));
+      await assertSucceeds(post(uid, adultMemberId));
+      await assertFails(post(uid, adultMemberId));
+      expect((await getDoc(doc(authed(child1Uid), root + account))).get("spendMinor")).toBe(2101);
+    },
+  );
+  it("limits youth goal changes to the child and assigned guardian", async () => {
+    const update = (user: string, n: number) =>
+      updateDoc(doc(authed(user), root + "savingsGoals/goal"), {
+        savedMinor: n,
+        updatedAt: serverTimestamp(),
+      });
+    await assertSucceeds(update(child1Uid, 23));
+    await assertFails(update("ordinary", 44));
+    await assertFails(update(ownerUid, 44));
+    await assertFails(update(child2Uid, 44));
+    await assertSucceeds(update(adultUid, 31));
+    await assertFails(update(adultUid, -1));
+  });
+  it("denies forged or repeated ledger IDs even for the assigned guardian", async () => {
+    const db = authed(adultUid);
+    const entry = {
+      accountMemberId: child1MemberId,
+      createdBy: adultMemberId,
+      amountMinor: 100,
+      createdAt: serverTimestamp(),
+      bucket: "spend",
+      note: "",
+      type: "bonus",
+      relatedRequestId: null,
+      reversalOf: null,
+    };
+    await assertFails(setDoc(doc(db, root + "moneyLedger/led1"), entry));
+    await assertFails(
+      updateDoc(doc(db, root + account), {
+        lastLedgerIds: ["seed1"],
+        spendMinor: 4000,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    const batch = writeBatch(db);
+    batch.set(doc(db, root + "moneyLedger/led1"), entry);
+    batch.update(doc(db, root + account), {
+      spendMinor: 2200,
+      lastLedgerIds: ["led1", "led1"],
+      updatedAt: serverTimestamp(),
+    });
+    await assertFails(batch.commit());
+    await assertFails(updateDoc(doc(db, root + "moneyLedger/seed1"), { amountMinor: 10 }));
+    await assertFails(deleteDoc(doc(db, root + "moneyLedger/seed1")));
+  });
+  it("guardian can reverse exactly once and cannot reverse a reversal", async () => {
+    const db = authed(adultUid);
+    function reverse(original: string, amount: number) {
+      const id = "rev_" + original;
+      const batch = writeBatch(db);
+      batch.set(doc(db, root + "moneyLedger/" + id), {
+        accountMemberId: child1MemberId,
+        createdBy: adultMemberId,
+        amountMinor: amount,
+        createdAt: serverTimestamp(),
+        bucket: "spend",
+        note: "",
+        type: "adjustment",
+        relatedRequestId: null,
+        reversalOf: original,
+      });
+      batch.update(doc(db, root + account), {
+        lastLedgerIds: [id],
+        spendMinor: amount < 0 ? 0 : 2000,
+        updatedAt: serverTimestamp(),
+      });
+      return batch.commit();
+    }
+    await assertSucceeds(reverse("seed1", -2000));
+    await assertFails(reverse("seed1", -2000));
+    await assertFails(reverse("rev_seed1", 2000));
+  });
   // ---- ABUSE CASES ----
 
   it("ABUSE 1: child raises own balance directly -> DENIED", async () => {
@@ -276,6 +650,18 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
       decidedBy: adultMemberId,
       decisionNote: "Enjoy",
       decidedAt: serverTimestamp(),
+    });
+    batch1.set(doc(adultDb, root + "auditLog/approve"), {
+      id: "approve",
+      family_id: familyId,
+      actor_user_id: adultUid,
+      actor_member_id: adultMemberId,
+      source: "money",
+      action: "money_request_decided",
+      target_type: "purchase_request",
+      target_id: "req1",
+      detail: "approved",
+      created_at: serverTimestamp(),
     });
     await assertSucceeds(batch1.commit());
 
@@ -427,7 +813,7 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
   ) {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const adminDb = ctx.firestore();
-      const now = Timestamp.fromDate(new Date());
+      const now = Timestamp.fromDate(new Date(opts.startPeriod + "-01T00:00:00Z"));
       await setDoc(doc(adminDb, `families/${familyId}/allowanceRules/${ruleId}`), {
         childMemberId: child1MemberId,
         amountMinor: 1000,
@@ -451,6 +837,10 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
     ruleId: string,
     period: string,
     baseBalances = { spend: 2000, save: 1000, give: 500 },
+    actor = child1MemberId,
+    spend = 700,
+    save = 200,
+    give = 100,
   ) {
     const spendId = `${ruleId}_${period}_spend`;
     const saveId = `${ruleId}_${period}_save`;
@@ -460,9 +850,9 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
       accountMemberId: child1MemberId,
       bucket: "spend",
       type: "allowance",
-      amountMinor: 700,
+      amountMinor: spend,
       note: period,
-      createdBy: child1MemberId,
+      createdBy: actor,
       createdAt: serverTimestamp(),
       relatedRequestId: null,
       reversalOf: null,
@@ -471,9 +861,9 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
       accountMemberId: child1MemberId,
       bucket: "save",
       type: "allowance",
-      amountMinor: 200,
+      amountMinor: save,
       note: period,
-      createdBy: child1MemberId,
+      createdBy: actor,
       createdAt: serverTimestamp(),
       relatedRequestId: null,
       reversalOf: null,
@@ -482,23 +872,36 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
       accountMemberId: child1MemberId,
       bucket: "give",
       type: "allowance",
-      amountMinor: 100,
+      amountMinor: give,
       note: period,
-      createdBy: child1MemberId,
+      createdBy: actor,
       createdAt: serverTimestamp(),
       relatedRequestId: null,
       reversalOf: null,
     });
     batch.update(doc(db, `families/${familyId}/moneyAccounts/${child1MemberId}`), {
-      spendMinor: baseBalances.spend + 700,
-      saveMinor: baseBalances.save + 200,
-      giveMinor: baseBalances.give + 100,
+      spendMinor: baseBalances.spend + spend,
+      saveMinor: baseBalances.save + save,
+      giveMinor: baseBalances.give + give,
       lastLedgerIds: [spendId, saveId, giveId],
       updatedAt: serverTimestamp(),
     });
     batch.update(doc(db, `families/${familyId}/allowanceRules/${ruleId}`), {
       lastSettledPeriod: period,
       updatedAt: serverTimestamp(),
+    });
+    const auditSuffix = doc(collection(db, root + "auditLog")).id;
+    batch.set(doc(db, "families/fam1/auditLog/log" + ruleId + period + auditSuffix), {
+      id: "log" + ruleId + period + auditSuffix,
+      family_id: familyId,
+      actor_user_id: actor === adultMemberId ? adultUid : child1Uid,
+      actor_member_id: actor,
+      source: "money",
+      action: "money_allowance_settled",
+      target_type: "allowance_rule",
+      target_id: ruleId,
+      detail: period + ":+1000",
+      created_at: serverTimestamp(),
     });
     return batch;
   }

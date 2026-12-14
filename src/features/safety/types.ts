@@ -1,5 +1,5 @@
-import type { Role } from "@/features/account/rules";
-import type { Audience } from "@/features/location/rules";
+import type { FamilyRole as Role } from "@/integrations/firebase/types";
+import type { LocationAudience as Audience } from "@/integrations/firebase/types";
 
 export type SosState = "active" | "resolved" | "cancelled";
 export type SosAudienceScope = "guardians" | "adults";

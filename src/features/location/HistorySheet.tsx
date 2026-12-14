@@ -26,7 +26,9 @@ export function HistorySheet({
     queryKey: ["location", userId, "history", memberId, days, offset],
     queryFn: () => readHistory({ memberId, days, offset }),
     enabled: open,
-    staleTime: 15000,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
   });
   const r = q.data?.ok ? q.data : null;
   const date = (v: string) =>

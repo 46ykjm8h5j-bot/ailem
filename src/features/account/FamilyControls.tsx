@@ -226,7 +226,9 @@ export function InvitationList({ account }: { account: AccountData }) {
 
 export function GuardianControls({ account }: { account: AccountData }) {
   const { t } = useT();
-  const candidates = guardianCandidates(account.members);
+  const candidates = guardianCandidates(
+    account.members.filter((m) => m.id !== account.membership?.id),
+  );
   const [guardian, setGuardian] = useState("");
   const [child, setChild] = useState("");
   const op = useFamilyAction();

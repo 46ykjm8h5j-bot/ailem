@@ -1,3 +1,4 @@
+import { PrivacyActions } from "./PrivacyActions";
 import { useRef, useState } from "react";
 import { useSuspenseQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -211,6 +212,7 @@ export function FamilySetup() {
           )}
         </>
       )}
+      {!account.family && <PrivacyActions />}
       {!account.family && (
         <Button
           variant="soft"

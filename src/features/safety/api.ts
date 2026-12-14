@@ -6,6 +6,8 @@ import {
   getDoc,
   limit,
   onSnapshot,
+  or,
+  and,
   query,
   serverTimestamp,
   setDoc,
@@ -14,7 +16,7 @@ import {
   type DocumentData,
 } from "firebase/firestore";
 import { auth, db, handleFirestoreError, OperationType } from "@/integrations/firebase/firebase";
-import type { Role } from "@/features/account/rules";
+import type { FamilyRole as Role } from "@/integrations/firebase/types";
 import { defaultAlertPreferences } from "./logic";
 import type {
   AlertPreferences,
@@ -356,6 +358,7 @@ export function useFamilySafetyLive(params: {
   myMemberId: string;
   myRole: Role;
   guardians: readonly SafetyGuardianLink[];
+  members: readonly { id: string; role: Role; status: string }[];
   enabled: boolean;
 }) {
   const { familyId, myMemberId, myRole, guardians, enabled } = params;
@@ -383,7 +386,7 @@ export function useFamilySafetyLive(params: {
       query(
         collection(db, "families", familyId, "sosEvents"),
         where("memberId", "==", myMemberId),
-        limit(10),
+        where("state", "==", "active"),
       ),
       (snap) => {
         const list = snap.docs
@@ -391,12 +394,12 @@ export function useFamilySafetyLive(params: {
           .sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""));
         setOwnSosList(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `families/${familyId}/sosEvents`),
+      () => setOwnSosList([]),
     );
     return unsub;
   }, [enabled, familyId, myMemberId]);
 
-  // 2. Subscribe to incoming SOS events (owner sees all; adults see adult SOS + assigned wards)
+  // Recipients must be named on the SOS and remain eligible.
   useEffect(() => {
     if (!enabled || !familyId || !myMemberId) return;
     if (myRole !== "owner" && myRole !== "adult") {
@@ -405,19 +408,27 @@ export function useFamilySafetyLive(params: {
       return;
     }
 
+    setWardSosMap({});
+    setIncomingSosList([]);
     const unsubs: Array<() => void> = [];
     if (myRole === "owner") {
       unsubs.push(
         onSnapshot(
           query(
             collection(db, "families", familyId, "sosEvents"),
-            where("state", "==", "active"),
-            limit(20),
+            and(
+              where("recipientMemberIds", "array-contains", myMemberId),
+              where("state", "==", "active"),
+              or(where("audienceScope", "==", "adults"), where("lat", "==", null)),
+            ),
           ),
+          { includeMetadataChanges: true },
           (snap) => {
-            setIncomingSosList(snap.docs.map((d) => mapSosDoc(d.id, d.data())));
+            setIncomingSosList(
+              snap.metadata.fromCache ? [] : snap.docs.map((d) => mapSosDoc(d.id, d.data())),
+            );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `families/${familyId}/sosEvents`),
+          () => setIncomingSosList([]),
         ),
       );
     } else {
@@ -425,13 +436,17 @@ export function useFamilySafetyLive(params: {
         onSnapshot(
           query(
             collection(db, "families", familyId, "sosEvents"),
+            where("recipientMemberIds", "array-contains", myMemberId),
             where("audienceScope", "==", "adults"),
-            limit(20),
+            where("state", "==", "active"),
           ),
+          { includeMetadataChanges: true },
           (snap) => {
-            setIncomingSosList(snap.docs.map((d) => mapSosDoc(d.id, d.data())));
+            setIncomingSosList(
+              snap.metadata.fromCache ? [] : snap.docs.map((d) => mapSosDoc(d.id, d.data())),
+            );
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `families/${familyId}/sosEvents`),
+          () => setIncomingSosList([]),
         ),
       );
       const wardIds = wardIdsKey ? wardIdsKey.split(",") : [];
@@ -440,17 +455,21 @@ export function useFamilySafetyLive(params: {
           onSnapshot(
             query(
               collection(db, "families", familyId, "sosEvents"),
+              where("recipientMemberIds", "array-contains", myMemberId),
               where("memberId", "==", wardId),
-              limit(10),
+              where("lat", "==", null),
+              where("state", "==", "active"),
             ),
+            { includeMetadataChanges: true },
             (snap) => {
               setWardSosMap((prev) => ({
                 ...prev,
-                [wardId]: snap.docs.map((d) => mapSosDoc(d.id, d.data())),
+                [wardId]: snap.metadata.fromCache
+                  ? []
+                  : snap.docs.map((d) => mapSosDoc(d.id, d.data())),
               }));
             },
-            (err) =>
-              handleFirestoreError(err, OperationType.LIST, `families/${familyId}/sosEvents`),
+            () => setWardSosMap((prev) => ({ ...prev, [wardId]: [] })),
           ),
         );
       }
@@ -497,28 +516,17 @@ export function useFamilySafetyLive(params: {
     const sosList = [...(activeOwnSos ? [activeOwnSos] : []), ...activeIncomingSos.slice(0, 5)];
     const unsubs: Array<() => void> = [];
     for (const sos of sosList) {
-      const q =
-        sos.memberId === myMemberId
-          ? query(
-              collection(db, "families", familyId, "sosReceipts"),
-              where("sosMemberId", "==", myMemberId),
-              limit(30),
-            )
-          : myRole === "owner"
-            ? query(
-                collection(db, "families", familyId, "sosReceipts"),
-                where("sosId", "==", sos.id),
-                limit(30),
-              )
-            : query(
-                collection(db, "families", familyId, "sosReceipts"),
-                where("memberId", "==", myMemberId),
-                limit(30),
-              );
+      const q = query(
+        collection(db, "families", familyId, "sosReceipts"),
+        where("sosId", "==", sos.id),
+        where(sos.memberId === myMemberId ? "sosMemberId" : "memberId", "==", myMemberId),
+      );
       unsubs.push(
         onSnapshot(
           q,
+          { includeMetadataChanges: true },
           (snap) => {
+            if (snap.metadata.hasPendingWrites || snap.metadata.fromCache) return;
             const list: SosReceipt[] = snap.docs
               .map((d) => {
                 const data = d.data();
@@ -543,25 +551,50 @@ export function useFamilySafetyLive(params: {
     };
   }, [enabled, familyId, myMemberId, myRole, activeSosIdsKey, activeOwnSos, activeIncomingSos]);
 
-  // 4. Subscribe to Alerts targeted to me
+  // A historical youth alert must disappear when the guardian link is revoked.
+  const sources = params.members
+    .filter(
+      (m) =>
+        m.status === "active" &&
+        m.id !== myMemberId &&
+        (myRole === "owner" ||
+          (myRole === "adult" &&
+            (m.role === "adult" || m.role === "owner" || wardIdsKey.split(",").includes(m.id)))),
+    )
+    .map((m) => m.id)
+    .sort()
+    .join(",");
   useEffect(() => {
+    setAlerts([]);
     if (!enabled || !familyId || !myMemberId) return;
-    const unsub = onSnapshot(
-      query(
+    const rows = new Map<string, SafetyAlert[]>();
+    const stops = ["", ...sources.split(",").filter(Boolean)].map((id) => {
+      const q = query(
         collection(db, "families", familyId, "alerts"),
         where("recipientMemberIds", "array-contains", myMemberId),
-        limit(40),
-      ),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => mapAlertDoc(d.id, d.data()))
-          .sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""));
-        setAlerts(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `families/${familyId}/alerts`),
-    );
-    return unsub;
-  }, [enabled, familyId, myMemberId]);
+        ...(id
+          ? [where("kind", "==", "sos"), where("subjectMemberId", "==", id)]
+          : [where("kind", "in", ["arrived", "left", "checked_in"])]),
+      );
+      function update(list: SafetyAlert[]) {
+        rows.set(id, list);
+        setAlerts(
+          [...rows.values()]
+            .flat()
+            .sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""))
+            .slice(0, 40),
+        );
+      }
+      return onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snap) =>
+          update(snap.metadata.fromCache ? [] : snap.docs.map((d) => mapAlertDoc(d.id, d.data()))),
+        () => update([]),
+      );
+    });
+    return () => stops.forEach((stop) => stop());
+  }, [familyId, myMemberId, enabled, sources]);
 
   const alertIdsKey = useMemo(
     () =>
