@@ -8,7 +8,7 @@ if (process.env.FIRESTORE_EMULATOR_HOST !== "127.0.0.1:8080") {
 const suites = readdirSync("src/test")
   .filter((name) => name.endsWith(".emulator.test.ts"))
   .map((name) => "src/test/" + name);
-for (const feature of ["money", "messages", "safety", "profile"]) {
+for (const feature of ["money", "messages", "safety", "profile", "location"]) {
   if (!suites.includes("src/test/" + feature + "Rules.emulator.test.ts")) {
     throw new Error("Missing Firestore security suite for " + feature);
   }

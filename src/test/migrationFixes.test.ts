@@ -107,7 +107,7 @@ vi.mock("firebase/firestore", () => {
     orderBy: () => ({ type: "orderBy" }),
     limit: () => ({ type: "limit" }),
     deleteField: () => "__DELETE__",
-    serverTimestamp: () => "SERVER_TIME",
+    serverTimestamp: () => ({ seconds: 101, nanoseconds: 0 }),
     Timestamp: class FakeTimestamp {
       private ms: number;
       constructor(ms: number) {
@@ -289,9 +289,28 @@ describe("Migration fixes verification", () => {
   });
 
   describe("2. Child location sharing, own-write enforcement, and cleanup", () => {
+    const grant = { seconds: 100, nanoseconds: 0 };
+    const session = { seconds: 101, nanoseconds: 0 };
+    beforeEach(() => {
+      mockState.docs.set("families/fam-1/locationVerifications/child-m", {
+        guardian_id: "adult-m",
+        verified_at: grant,
+      });
+      mockState.docs.set("families/fam-1/locationGrants/child-m", {
+        guardian_id: "adult-m",
+        verified_at: grant,
+        granted_at: grant,
+      });
+    });
+    it("refuses activation without a current guardian grant", async () => {
+      mockState.uid = "child-uid";
+      mockState.docs.delete("families/fam-1/locationGrants/child-m");
+      expect(await setSharing({ state: "sharing", grantKey: "100.0" })).toEqual({ ok: false });
+    });
+
     it("lets a child enable sharing (defaulting audience to guardians) and write own memberLocations while sharing", async () => {
       mockState.uid = "child-uid";
-      const res = await setSharing({ state: "sharing" });
+      const res = await setSharing({ state: "sharing", grantKey: "100.0" });
       expect(res.ok).toBe(true);
 
       const setting = mockState.docs.get("families/fam-1/locationSettings/child-m");
@@ -303,6 +322,7 @@ describe("Migration fixes verification", () => {
       });
 
       const sendRes = await sendLocation({
+        session: "101.0",
         lat: 40.4093,
         lng: 49.8671,
         accuracy: 18,
@@ -327,29 +347,42 @@ describe("Migration fixes verification", () => {
 
     it("rejects coordinates when sharing is off or paused, and deletes memberLocations immediately on off/paused", async () => {
       mockState.uid = "child-uid";
-      await setSharing({ state: "sharing" });
-      await sendLocation({ lat: 40.4093, lng: 49.8671, accuracy: 25 });
+      await setSharing({ state: "sharing", grantKey: "100.0" });
+      await sendLocation({ session: "101.0", lat: 40.4093, lng: 49.8671, accuracy: 25 });
       expect(mockState.docs.has("families/fam-1/memberLocations/child-m")).toBe(true);
 
       await setSharing({ state: "paused" });
       expect(mockState.docs.has("families/fam-1/memberLocations/child-m")).toBe(false);
 
-      const whilePaused = await sendLocation({ lat: 40.41, lng: 49.87, accuracy: 20 });
+      const whilePaused = await sendLocation({
+        session: "101.0",
+        lat: 40.41,
+        lng: 49.87,
+        accuracy: 20,
+      });
       expect(whilePaused).toEqual({ ok: false });
 
-      await setSharing({ state: "sharing" });
-      await sendLocation({ lat: 40.4093, lng: 49.8671, accuracy: 25 });
+      await setSharing({ state: "sharing", grantKey: "100.0" });
+      await sendLocation({ session: "101.0", lat: 40.4093, lng: 49.8671, accuracy: 25 });
       await setSharing({ state: "off" });
       expect(mockState.docs.has("families/fam-1/memberLocations/child-m")).toBe(false);
     });
 
     it("rejects invalid lat, lng, and accuracy coordinates", async () => {
       mockState.uid = "child-uid";
-      await setSharing({ state: "sharing" });
-      expect(await sendLocation({ lat: 95, lng: 49.8, accuracy: 15 })).toEqual({ ok: false });
-      expect(await sendLocation({ lat: 40.4, lng: -181, accuracy: 15 })).toEqual({ ok: false });
-      expect(await sendLocation({ lat: 40.4, lng: 49.8, accuracy: 0 })).toEqual({ ok: false });
-      expect(await sendLocation({ lat: 40.4, lng: 49.8, accuracy: 5001 })).toEqual({ ok: false });
+      await setSharing({ state: "sharing", grantKey: "100.0" });
+      expect(await sendLocation({ session: "101.0", lat: 95, lng: 49.8, accuracy: 15 })).toEqual({
+        ok: false,
+      });
+      expect(await sendLocation({ session: "101.0", lat: 40.4, lng: -181, accuracy: 15 })).toEqual({
+        ok: false,
+      });
+      expect(await sendLocation({ session: "101.0", lat: 40.4, lng: 49.8, accuracy: 0 })).toEqual({
+        ok: false,
+      });
+      expect(
+        await sendLocation({ session: "101.0", lat: 40.4, lng: 49.8, accuracy: 5001 }),
+      ).toEqual({ ok: false });
     });
 
     it("never returns other members' locations or statuses to a child caller in readMap", async () => {
@@ -372,6 +405,8 @@ describe("Migration fixes verification", () => {
         updated_at: "SERVER_TIME",
       });
       mockState.docs.set("families/fam-1/locationSettings/child-m", {
+        grant_at: grant,
+        updated_at: session,
         member_id: "child-m",
         family_id: "fam-1",
         user_id: "child-uid",
@@ -380,6 +415,7 @@ describe("Migration fixes verification", () => {
         history_enabled: false,
       });
       mockState.docs.set("families/fam-1/memberLocations/child-m", {
+        sharing_at: session,
         member_id: "child-m",
         family_id: "fam-1",
         user_id: "child-uid",

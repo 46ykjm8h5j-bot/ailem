@@ -761,6 +761,18 @@ export const az: Dict = {
   "loc.map": "Ailə xəritəsi",
   "loc.loading": "Xəritə yüklənir…",
   "loc.error": "Xəritə yüklənmədi. Yenidən cəhd edin.",
+  "loc.needGrant": "Əvvəlcə təsdiqlənmiş qəyyumun icazə verməlidir.",
+  "loc.revoked": "İcazə qüvvədən düşüb. Paylaşmaq üçün yenidən seçim et.",
+  "loc.needVerification": "İcazə vermək üçün əvvəlcə qəyyumluq təsdiqlənməlidir.",
+  "loc.grantNotice":
+    "Bu icazə üzvə məkanını sizinlə paylaşmaq imkanı verir. Yalnız özü paylaşmağa başlaya bilər. İcazəni istənilən vaxt geri götürə bilərsiniz.",
+  "loc.authorize": "Mənimlə paylaşmağa icazə ver",
+  "loc.revoke": "İcazəni geri götür",
+  "loc.youthNotice":
+    "Harada olduğunu və paylaşım zamanı qeydə alınan səfərlərini yalnız yuxarıda adı göstərilən şəxs görə bilər. İmtina edə, fasilə verə və ya istənilən vaxt dayandıra bilərsən. Lazım olsa, cihazın məkan icazəsi istəyəcək.",
+  "loc.activateHere": "Bu cihazdan paylaş",
+  "loc.pauseNow": "Paylaşıma fasilə ver",
+  "loc.noDevice": "Məkan icazəsi lazımdır. Cihazın parametrlərini yoxla.",
   "loc.mySharing": "Məkan paylaşımım",
   "loc.until": "qədər",
   "loc.turnOn": "Aç",

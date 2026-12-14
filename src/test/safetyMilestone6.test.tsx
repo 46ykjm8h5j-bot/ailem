@@ -188,15 +188,18 @@ describe("Milestone 6: Family Safety (SOS, Check-ins, Place Events, Alerts)", ()
 
   // 2. SOS includes location ONLY when sharing is on
   it("Test 2: SOS attaches coordinates only when locationSettings.state === 'sharing' and nulls them when off/paused", async () => {
-    const runTriggerWithSharing = async (state: "sharing" | "off" | "paused") => {
+    const runTriggerWithSharing = async (
+      state: "sharing" | "off" | "paused",
+      role: "adult" | "child" = "adult",
+    ) => {
       vi.resetAllMocks();
       mockedAuthAndRest.verifyFirebaseBearerToken.mockResolvedValueOnce({
-        uid: "uid-child",
+        uid: "uid-" + role,
         idToken: "tok-child",
       });
       mockedAuthAndRest.firestoreGetDoc.mockResolvedValueOnce({
-        id: "uid-child",
-        data: { member_id: "m-child", role: "child", status: "active" },
+        id: "uid-" + role,
+        data: { member_id: role === "child" ? "m-child" : "m-guardian", role, status: "active" },
       });
       mockedAuthAndRest.firestoreRunQuery
         .mockResolvedValueOnce(
@@ -206,9 +209,9 @@ describe("Milestone 6: Family Safety (SOS, Check-ins, Place Events, Alerts)", ()
       mockedAuthAndRest.beginFirestoreTransaction.mockResolvedValueOnce("tx-loc");
       mockedAuthAndRest.getDocInTransaction
         .mockResolvedValueOnce(null) // sosRateLimits
-        .mockResolvedValueOnce({ id: "m-child", data: { state } })
+        .mockResolvedValueOnce({ id: role === "child" ? "m-child" : "m-guardian", data: { state } })
         .mockResolvedValueOnce({
-          id: "m-child",
+          id: role === "child" ? "m-child" : "m-guardian",
           data: { lat: 40.3915, lng: 49.8692, accuracy_m: 18 },
         });
       mockedAuthAndRest.commitFirestoreTransaction.mockResolvedValueOnce(undefined);
@@ -232,6 +235,10 @@ describe("Milestone 6: Family Safety (SOS, Check-ins, Place Events, Alerts)", ()
       };
     };
 
+    const youth = await runTriggerWithSharing("sharing", "child");
+    expect(youth.body.sharedLocation).toBe(false);
+    for (const k of ["lat", "lng", "accuracyM"])
+      expect(youth.fields[k]).toEqual({ nullValue: null });
     const sharingRes = await runTriggerWithSharing("sharing");
     expect(sharingRes.body.sharedLocation).toBe(true);
     expect(sharingRes.fields["lat"]).toEqual({ doubleValue: 40.3915 });

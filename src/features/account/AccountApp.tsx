@@ -497,7 +497,7 @@ export function AccountApp() {
             open={sosConfirmOpen}
             onClose={() => setSosConfirmOpen(false)}
             familyId={account.family.id}
-            isSharingLocation={safetyCtx.isSharingLocation}
+            isSharingLocation={!youth && safetyCtx.isSharingLocation}
             onSent={() => setActiveSosOpen(true)}
           />
           <ActiveSosSheet
@@ -514,8 +514,8 @@ export function AccountApp() {
             open={checkInOpen}
             onClose={() => setCheckInOpen(false)}
             familyId={account.family.id}
-            places={safetyCtx.places}
-            isSharingLocation={safetyCtx.isSharingLocation}
+            places={youth ? [] : safetyCtx.places}
+            isSharingLocation={!youth && safetyCtx.isSharingLocation}
           />
           <RealInboxSheet
             open={alertsOpen}

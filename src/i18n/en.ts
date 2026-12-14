@@ -761,6 +761,18 @@ export const en = {
   "loc.map": "Family map",
   "loc.loading": "Loading map…",
   "loc.error": "The map could not load. Try again.",
+  "loc.needGrant": "Your verified guardian must give permission first.",
+  "loc.revoked": "Permission ended. Choose again before sharing.",
+  "loc.needVerification": "Guardian verification is required before you can give permission.",
+  "loc.grantNotice":
+    "Permission lets this member choose to share with you. Only they can start. You can withdraw permission at any time.",
+  "loc.authorize": "Allow sharing with me",
+  "loc.revoke": "Withdraw permission",
+  "loc.youthNotice":
+    "Only the person named above can see where you are and trips recorded while you share. You can say no, pause or stop at any time. Your device will ask for location access if needed.",
+  "loc.activateHere": "Share from this device",
+  "loc.pauseNow": "Pause sharing",
+  "loc.noDevice": "Location permission is required. Check your device settings.",
   "loc.mySharing": "My location sharing",
   "loc.until": "until",
   "loc.turnOn": "Turn on",

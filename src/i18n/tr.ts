@@ -760,6 +760,18 @@ export const tr: Dict = {
   "loc.map": "Aile haritası",
   "loc.loading": "Harita yükleniyor…",
   "loc.error": "Harita yüklenemedi. Tekrar deneyin.",
+  "loc.needGrant": "Önce doğrulanmış velinin izin vermesi gerekiyor.",
+  "loc.revoked": "İzin artık geçerli değil. Paylaşmak için yeniden seçim yap.",
+  "loc.needVerification": "İzin vermek için önce velilik doğrulanmalıdır.",
+  "loc.grantNotice":
+    "Bu izin, üyenin konumunu sizinle paylaşmayı seçmesini sağlar. Paylaşımı yalnızca kendisi başlatabilir. İzni istediğiniz zaman geri çekebilirsiniz.",
+  "loc.authorize": "Benimle paylaşmasına izin ver",
+  "loc.revoke": "İzni geri çek",
+  "loc.youthNotice":
+    "Nerede olduğunu ve paylaşım sırasında kaydedilen yolculuklarını yalnızca yukarıda adı yazan kişi görebilir. İstemiyorsan reddedebilir, istediğin zaman duraklatabilir veya durdurabilirsin. Gerekirse cihazın konum izni isteyecek.",
+  "loc.activateHere": "Bu cihazdan paylaş",
+  "loc.pauseNow": "Paylaşımı duraklat",
+  "loc.noDevice": "Konum izni gerekiyor. Cihaz ayarlarını kontrol et.",
   "loc.mySharing": "Konum paylaşımım",
   "loc.until": "saatine kadar",
   "loc.turnOn": "Aç",

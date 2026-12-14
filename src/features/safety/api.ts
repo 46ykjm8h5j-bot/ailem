@@ -6,6 +6,8 @@ import {
   getDoc,
   limit,
   onSnapshot,
+  or,
+  and,
   query,
   serverTimestamp,
   setDoc,
@@ -405,13 +407,18 @@ export function useFamilySafetyLive(params: {
       return;
     }
 
+    setWardSosMap({});
+    setIncomingSosList([]);
     const unsubs: Array<() => void> = [];
     if (myRole === "owner") {
       unsubs.push(
         onSnapshot(
           query(
             collection(db, "families", familyId, "sosEvents"),
-            where("state", "==", "active"),
+            and(
+              where("state", "==", "active"),
+              or(where("audienceScope", "==", "adults"), where("lat", "==", null)),
+            ),
             limit(20),
           ),
           (snap) => {
@@ -441,6 +448,7 @@ export function useFamilySafetyLive(params: {
             query(
               collection(db, "families", familyId, "sosEvents"),
               where("memberId", "==", wardId),
+              where("lat", "==", null),
               limit(10),
             ),
             (snap) => {

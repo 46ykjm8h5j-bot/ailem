@@ -10,7 +10,7 @@
    - Private calendar events (`visibility == 'private'`) are readable only by `created_by`.
    - Selected calendar events (`visibility == 'selected'`) are readable only by `created_by` or listed `participant_member_ids`.
    - Private tasks (`visibility == 'private'`) are readable only by `created_by` or `assigned_member_id`.
-6. **Youth Location Consent Gate**: Children and teens (`role in ['child', 'teen']`) cannot enable sharing (`state == 'sharing'`) or write coordinates to `/memberLocations/{memberId}` or `/trips/{tripId}`.
+6. **Youth location consent.** Sharing starts off. Children and teens may publish only their own location after independent verification of the current guardian relationship, explicit guardian authorization, informed youth activation on their device and device permission. Only the member and the currently authorized assigned guardian may see it. Owners have no automatic access. Youth can pause or stop. Revocation requires fresh consent before restarting. See [the current protocol](docs/LOCATION_CONSENT.md).
 7. **Audience Isolation for Locations**: `/memberLocations/{memberId}` and `/trips/{tripId}` enforce audience visibility (`family`, `adults`, `guardians`) at the rule layer.
 8. **Strict Schemas, Sizes & Server Timestamps**: Every document write validates exact allowed/required keys (`hasAll` / `hasOnly`), string `.size()` bounds, ID regexes (`^[a-zA-Z0-9_\\-]+$`), and `request.time` for `created_at` / `updated_at`.
 
@@ -24,7 +24,7 @@
 6. **Reading Another Member's Private Event**: Family adult runs `list(/families/fam1/events)` without filtering out `visibility == 'private'`.
 7. **ID Poisoning**: Attacker creates `/families/fam1/tasks/<2000-char-id>` or invalid characters (`../admin`).
 8. **Client-Forged Timestamp**: Member creates a task with `created_at: new Date("2020-01-01")` instead of `serverTimestamp()`.
-9. **Youth Location Injection**: `teen` member attempts writing coordinates to `/families/fam1/memberLocations/teenMemberId`.
+9. **Unauthorized youth location.** A teen attempts to write coordinates before activation or after revocation.
 10. **Audience Bypass on Coordinates**: `child` member attempts reading `/families/fam1/memberLocations/adultId` where `audience == "adults"`.
 11. **Non-Owner Guardian Assignment**: Regular `adult` attempts creating `/families/fam1/guardians/g1_c1`.
 12. **Owner Self-Removal / Leave**: Family `owner` attempts deleting their own `memberByUid` or marking themselves `removed`.

@@ -246,6 +246,9 @@ async function readSharedCoordsIfSharing(
   lng: number | null;
   accuracyM: number | null;
 }> {
+  // Safety messages outlive consent and can reach non-viewers. Never copy youth fixes.
+  if (actor.role === "child" || actor.role === "teen")
+    return { sharing: false, audience: "guardians", lat: null, lng: null, accuracyM: null };
   const setting = await getDocInTransaction(
     `families/${actor.familyId}/locationSettings/${actor.memberId}`,
     transaction,
@@ -494,7 +497,8 @@ async function handleCheckIn(actor: SafetyActor, body: unknown): Promise<Respons
   const parsed = checkInSchema.safeParse(body);
   if (!parsed.success) return jsonResponse(400, { code: "invalid_request" });
   const note = (parsed.data.note ?? "").trim().slice(0, 100);
-  const placeId = parsed.data.placeId ?? null;
+  const placeId =
+    actor.role === "child" || actor.role === "teen" ? null : (parsed.data.placeId ?? null);
 
   const [{ members, guardians }, prefsByMember] = await Promise.all([
     loadFamilyGraph(actor.familyId, actor.idToken),
@@ -586,6 +590,8 @@ async function handleCheckIn(actor: SafetyActor, body: unknown): Promise<Respons
 async function handlePlaceCheck(actor: SafetyActor, body: unknown): Promise<Response> {
   const parsed = placeCheckSchema.safeParse(body);
   if (!parsed.success) return jsonResponse(400, { code: "invalid_request" });
+  if (actor.role === "child" || actor.role === "teen")
+    return jsonResponse(403, { code: "forbidden" });
   const { lat, lng, accuracyM } = parsed.data;
 
   // Ignore fixes with poor accuracy (>200m)

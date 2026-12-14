@@ -365,11 +365,72 @@
         "updated_at"
       ]
     },
+    "LocationVerification": {
+      "title": "LocationVerification",
+      "description": "Trusted verifier only. One approved guardian and assignment per youth member.",
+      "type": "object",
+      "properties": {
+        "guardian_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "guardian_uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "youth_uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assignment_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "verified_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "guardian_id",
+        "guardian_uid",
+        "youth_uid",
+        "assignment_at",
+        "verified_at"
+      ],
+      "additionalProperties": false
+    },
+    "LocationGrant": {
+      "title": "LocationGrant",
+      "description": "Verified guardian authorization. Does not start sharing.",
+      "type": "object",
+      "properties": {
+        "guardian_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "verified_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "granted_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "guardian_id",
+        "verified_at",
+        "granted_at"
+      ],
+      "additionalProperties": false
+    },
     "LocationSetting": {
       "title": "LocationSetting",
       "description": "Opt-in location sharing state for a family member.",
       "type": "object",
       "properties": {
+        "grant_at": { "type": "string", "format": "date-time" },
         "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -396,6 +457,7 @@
       "description": "Latest shared coordinates for an actively sharing family member.",
       "type": "object",
       "properties": {
+        "sharing_at": { "type": "string", "format": "date-time" },
         "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -422,6 +484,7 @@
       "description": "Recorded trip summary for a sharing member.",
       "type": "object",
       "properties": {
+        "sharing_at": { "type": "string", "format": "date-time" },
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "family_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "member_id": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -1366,6 +1429,14 @@
     "/families/{familyId}/groceryItems/{itemId}": {
       "schema": { "$ref": "#/entities/GroceryItem" },
       "description": "Grocery items scoped to a family."
+    },
+    "/families/{familyId}/locationVerifications/{memberId}": {
+      "schema": { "$ref": "#/entities/LocationVerification" },
+      "description": "Trusted verifier only. One approved guardian and assignment per youth member."
+    },
+    "/families/{familyId}/locationGrants/{memberId}": {
+      "schema": { "$ref": "#/entities/LocationGrant" },
+      "description": "Verified guardian authorization. Does not start sharing."
     },
     "/families/{familyId}/locationSettings/{memberId}": {
       "schema": { "$ref": "#/entities/LocationSetting" },

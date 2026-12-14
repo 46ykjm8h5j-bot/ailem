@@ -9,6 +9,7 @@ import { reverseGeocode } from "./geocoding.functions";
 import { readHistory } from "./history.functions";
 import { HistorySheet } from "./HistorySheet";
 import { PlacesSheet } from "./PlacesSheet";
+import { authorizeLocation, stampKey } from "./consent";
 import { readMap, setSharing } from "./location.functions";
 import { useLocationService } from "./locationService";
 import { effectiveSharing, isAdultLocationViewer, mayEnableLocation } from "./rules";
@@ -83,9 +84,11 @@ export function RealMap({
   const qc = useQueryClient();
   const [audience, setAudience] = useState<SharingInput["audience"]>();
   const q = useQuery({
-    queryKey: ["location", userId, "map", audience ?? "current"],
+    queryKey: ["location", userId, "map", familyId, audience ?? "current"],
     queryFn: () => readMap(audience ? { audience } : {}),
     refetchInterval: 15000,
+    gcTime: 0,
+    retry: false,
   });
 
   const [busy, setBusy] = useState(false);
@@ -99,15 +102,70 @@ export function RealMap({
   const [mySpeedMps, setMySpeedMps] = useState<number | null>(null);
   const prevMyFixRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
 
-  const data = q.data?.ok ? q.data : null;
+  const [stopping, setStopping] = useState(false);
+  const [deviceSession, setDeviceSession] = useState("");
+  const [permissionRequired, setPermissionRequired] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const revokeView = useCallback(() => {
+    setHistoryMemberId(null);
+    setTrailMemberId(null);
+    setRevision((n) => n + 1);
+    setConfirm(false);
+    void qc.resetQueries({ queryKey: ["location", userId] });
+  }, [qc, userId]);
+  const data = !q.isError && q.data?.ok && q.data.familyId === familyId ? q.data : null;
   const ownRole = data?.members.find((m) => m.id === data.meId)?.role ?? "";
   const isAdult = isAdultLocationViewer(ownRole);
-  const permitted = mayEnableLocation(ownRole);
+  const permitted = mayEnableLocation(ownRole) && (isAdult || !!data?.consent?.grantedAt);
   const sharing =
     permitted &&
     !!data &&
     effectiveSharing(data.settings.state, data.settings.pausedUntil, Date.parse(data.serverNow));
-  const geo = useLocationService(sharing, familyId, userId, isAdult);
+  const localSharing =
+    !stopping && sharing && (isAdult || (!!deviceSession && deviceSession === data?.session));
+  const watched = data
+    ? [
+        "memberByUid/" + userId,
+        "locationSettings/" + data.meId,
+        ...(!isAdult
+          ? [
+              "locationGrants/" + data.meId,
+              ...(data.consent?.verifiedAt ? ["locationVerifications/" + data.meId] : []),
+            ]
+          : []),
+        ...data.wards
+          .filter((w) => w.guardian === data.meId)
+          .flatMap((w) => ["locationVerifications/" + w.member, "locationGrants/" + w.member]),
+        ...data.members
+          .filter((m) => m.id !== data.meId && m.status === "sharing")
+          .map((m) => "locationSettings/" + m.id),
+      ]
+        .map((path) => {
+          const version = data.versions?.[path];
+          return version !== undefined ? path + "=" + version : path;
+        })
+        .join("|")
+    : "";
+  const geo = useLocationService(
+    localSharing,
+    familyId,
+    userId,
+    isAdult ? "" : deviceSession,
+    data?.meId ?? "",
+    watched,
+    revokeView,
+  );
+  useEffect(() => {
+    if (!geo.denied) return;
+    setPermissionRequired(true);
+    setDeviceSession("");
+    void setSharing({ state: "off", expectedUid: userId, expectedFamily: familyId })
+      .then((result) => {
+        if (!result.ok) setError(true);
+      })
+      .catch(() => setError(true))
+      .finally(revokeView);
+  }, [geo.denied, revokeView, userId, familyId]);
   const internalPings = useFamilyPings({
     familyId,
     memberId: data?.meId ?? "",
@@ -120,7 +178,9 @@ export function RealMap({
     queryKey: ["location", userId, "trail", trailMemberId],
     queryFn: () => readHistory({ memberId: trailMemberId!, days: 7, offset: 0 }),
     enabled: Boolean(active && trailMemberId && permitted),
-    staleTime: 30000,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
   });
 
   useEffect(() => {
@@ -327,11 +387,41 @@ export function RealMap({
     setBusy(true);
     setError(false);
     try {
-      const r = await setSharing(input);
-      if (!r.ok) setError(true);
+      if (input.state === "sharing") {
+        try {
+          await new Promise<void>((resolve, reject) =>
+            navigator.geolocation.getCurrentPosition(() => resolve(), reject, {
+              maximumAge: 0,
+              timeout: 20000,
+            }),
+          );
+          setPermissionRequired(false);
+        } catch {
+          setPermissionRequired(true);
+          return;
+        }
+      } else {
+        setDeviceSession("");
+        setStopping(true);
+      }
+      const r = await setSharing({
+        ...input,
+        expectedUid: userId,
+        expectedFamily: familyId,
+        ...(data?.consent?.grantedAt ? { grantKey: stampKey(data.consent.grantedAt) } : {}),
+      });
+      if (!r.ok) {
+        setError(true);
+        setStopping(false);
+      } else {
+        setDeviceSession(r.session ?? "");
+        setStopping(false);
+        revokeView();
+      }
       await qc.invalidateQueries({ queryKey: ["location", userId] });
     } catch {
       setError(true);
+      setStopping(false);
     } finally {
       setBusy(false);
       setConfirm(false);
@@ -368,7 +458,7 @@ export function RealMap({
         settings={data?.settings ?? null}
         members={membersWithClientExtras}
         places={data?.places ?? []}
-        trips={trailQuery.data?.ok ? trailQuery.data.trips : undefined}
+        trips={data && trailMemberId && trailQuery.data?.ok ? trailQuery.data.trips : undefined}
         todayAlerts={alerts}
         permissionDenied={geo.denied}
         resolveAddress={resolveAddress}
@@ -379,7 +469,12 @@ export function RealMap({
           setConfirm(true);
           setSettingsOpen(true);
         }}
-        onPauseSharing={(preset) => (preset === "1h" ? pause(3600000) : untilMorning())}
+        {...(!isYouth
+          ? {
+              onPauseSharing: (preset: "1h" | "until_morning") =>
+                preset === "1h" ? pause(3600000) : untilMorning(),
+            }
+          : {})}
         onTrailToggle={(enabled, memberId) => {
           setTrailMemberId(enabled ? memberId : null);
         }}
@@ -444,6 +539,54 @@ export function RealMap({
                   </Button>
                 )}
               </div>
+              <div className="space-y-2 text-sm" aria-live="polite">
+                {isYouth && !permitted && (
+                  <p>{t(data.revoked ? "loc.revoked" : "loc.needGrant")}</p>
+                )}
+                {isYouth && data.revoked && permitted && <p>{t("loc.revoked")}</p>}
+                {permissionRequired && <p role="alert">{t("loc.noDevice")}</p>}
+                {sharing && (
+                  <p>
+                    {t("loc.whoSees")}{" "}
+                    {data.viewers.map((id) => names.get(id)).join(", ") || t("loc.nobody")}
+                  </p>
+                )}
+                {sharing && isYouth && !localSharing && (
+                  <Button disabled={busy} onClick={() => setConfirm(true)}>
+                    {t("loc.activateHere")}
+                  </Button>
+                )}
+                {data.wards.map((pair) => (
+                  <div key={pair.member} className="space-y-2">
+                    <p className="font-semibold">{names.get(pair.member)}</p>
+                    {pair.guardian !== data.meId ? (
+                      <p>{t("loc.needVerification")}</p>
+                    ) : (
+                      <>
+                        <p>{t("loc.grantNotice")}</p>
+                        <Button
+                          variant="soft"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setError(false);
+                            try {
+                              await authorizeLocation(familyId, pair);
+                              revokeView();
+                            } catch {
+                              setError(true);
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          {t(pair.grantedAt ? "loc.revoke" : "loc.authorize")}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
               {!isYouth && (
                 <div className="mt-3">
                   <p className="mb-1.5 text-xs text-muted-foreground">{t("loc.audience")}</p>
@@ -461,7 +604,7 @@ export function RealMap({
                   />
                 </div>
               )}
-              {confirm && (
+              {confirm && permitted && (
                 <div className="mt-3 rounded-[18px] bg-mint/50 p-3 text-sm">
                   <p className="font-semibold text-ink">{t("loc.whoSees")}</p>
                   <p className="mt-1 text-muted-foreground">
@@ -469,7 +612,9 @@ export function RealMap({
                       ? data.viewers.map((v) => names.get(v) ?? "").join(", ")
                       : t("loc.nobody")}
                   </p>
-                  <p className="mt-2 text-xs text-muted-foreground">{t("loc.privacy")}</p>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {t(isYouth ? "loc.youthNotice" : "loc.privacy")}
+                  </p>
                   <div className="mt-3 flex gap-2">
                     <Button
                       disabled={busy || q.isFetching || !permitted}
@@ -485,7 +630,12 @@ export function RealMap({
                   </div>
                 </div>
               )}
-              {sharing && (
+              {sharing && isYouth && (
+                <Button variant="soft" disabled={busy} onClick={() => change({ state: "paused" })}>
+                  {t("loc.pauseNow")}
+                </Button>
+              )}
+              {sharing && !isYouth && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button variant="soft" disabled={busy} onClick={() => pause(15 * 60000)}>
                     {t("loc.pause15")}
@@ -497,6 +647,11 @@ export function RealMap({
                     {t("loc.pauseMorning")}
                   </Button>
                 </div>
+              )}
+              {data.settings.state === "paused" && (
+                <Button variant="soft" disabled={busy} onClick={() => change({ state: "off" })}>
+                  {t("loc.turnOff")}
+                </Button>
               )}
               {data.settings.state === "paused" && (
                 <Button
@@ -548,6 +703,7 @@ export function RealMap({
           />
 
           <HistorySheet
+            key={revision}
             open={historyMemberId !== null && active}
             close={() => setHistoryMemberId(null)}
             memberId={historyMemberId ?? data.meId}

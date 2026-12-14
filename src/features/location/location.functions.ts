@@ -2,7 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
+  getDocFromServer as getDoc,
   getDocs,
   limit,
   query,
@@ -13,6 +13,7 @@ import {
   writeBatch,
   type DocumentData,
 } from "firebase/firestore";
+import { readAuthorization, visibleDocument, stampKey } from "./consent";
 import { z } from "zod";
 import {
   auth,
@@ -56,6 +57,11 @@ export type MapData =
         pausedUntil: string | null;
         history: boolean;
       };
+      consent: Awaited<ReturnType<typeof readAuthorization>> | undefined;
+      wards: Awaited<ReturnType<typeof readAuthorization>>[];
+      revoked: boolean;
+      session: string;
+      versions: Record<string, string>;
       viewers: string[];
       guardians: string[];
       members: MapMember[];
@@ -65,6 +71,12 @@ export type MapData =
 
 const fixBuffer = new Map<string, Fix[]>();
 const activeTripByMember = new Map<string, { id: string; startedAt: string; fixes: Fix[] }>();
+
+export function clearLocationMemory(familyId: string, meId: string) {
+  const key = familyId + ":" + meId;
+  fixBuffer.delete(key);
+  activeTripByMember.delete(key);
+}
 
 function mapLocationSetting(memberId: string, d: DocumentData): LocationSettingRow {
   return {
@@ -121,7 +133,7 @@ async function resolveMyFamily() {
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `profiles/${uid}`);
   }
-  if (!profileSnap.exists()) return null;
+  if (!profileSnap?.exists()) return null;
   const familyId = profileSnap.data()["family_id"];
   if (typeof familyId !== "string" || !familyId) return null;
 
@@ -131,7 +143,7 @@ async function resolveMyFamily() {
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `families/${familyId}/memberByUid/${uid}`);
   }
-  if (!idxSnap.exists() || idxSnap.data()["status"] !== "active") return null;
+  if (!idxSnap?.exists() || idxSnap.data()["status"] !== "active") return null;
 
   return {
     uid,
@@ -170,6 +182,7 @@ export async function readMap(
     handleFirestoreError(error, OperationType.LIST, `families/${familyId}/members`);
   }
 
+  if (!membersSnap || !guardiansSnap || !placesSnap) return { ok: false };
   const members = membersSnap.docs
     .map((d) => ({
       id: d.id,
@@ -192,112 +205,46 @@ export async function readMap(
     ? guardians.filter((g) => g.guardian_member_id === meId).map((g) => g.child_member_id)
     : [];
 
-  let ownSettingSnap;
-  let ownLocSnap;
-  let famSettingsSnap;
-  let famLocsSnap;
-  let adultSettingsSnap;
-  let adultLocsSnap;
-
-  try {
-    [ownSettingSnap, ownLocSnap, famSettingsSnap, famLocsSnap, adultSettingsSnap, adultLocsSnap] =
-      await Promise.all([
-        getDoc(doc(db, "families", familyId, "locationSettings", meId)),
-        getDoc(doc(db, "families", familyId, "memberLocations", meId)),
-        isAdult
-          ? getDocs(
-              query(
-                collection(db, "families", familyId, "locationSettings"),
-                where("audience", "==", "family"),
-                limit(200),
-              ),
-            )
-          : Promise.resolve(null),
-        isAdult
-          ? getDocs(
-              query(
-                collection(db, "families", familyId, "memberLocations"),
-                where("audience", "==", "family"),
-                limit(200),
-              ),
-            )
-          : Promise.resolve(null),
-        isAdult
-          ? getDocs(
-              query(
-                collection(db, "families", familyId, "locationSettings"),
-                where("audience", "==", "adults"),
-                limit(200),
-              ),
-            )
-          : Promise.resolve(null),
-        isAdult
-          ? getDocs(
-              query(
-                collection(db, "families", familyId, "memberLocations"),
-                where("audience", "==", "adults"),
-                limit(200),
-              ),
-            )
-          : Promise.resolve(null),
-      ]);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `families/${familyId}/memberLocations`);
-  }
-
+  const youth = !isAdult;
+  const consent = youth ? await readAuthorization(familyId, meId) : undefined;
+  const wards = await Promise.all(myWards.map((m) => readAuthorization(familyId, m)));
   const settingsMap = new Map<string, LocationSettingRow>();
   const locMap = new Map<string, MemberLocationRow>();
-
-  if (ownSettingSnap.exists()) {
-    settingsMap.set(meId, mapLocationSetting(meId, ownSettingSnap.data()));
-  }
-  if (ownLocSnap.exists()) {
-    locMap.set(meId, mapMemberLocation(meId, ownLocSnap.data()));
-  }
-  if (famSettingsSnap) {
-    for (const d of famSettingsSnap.docs) {
-      settingsMap.set(d.id, mapLocationSetting(d.id, d.data()));
-    }
-  }
-  if (famLocsSnap) {
-    for (const d of famLocsSnap.docs) {
-      locMap.set(d.id, mapMemberLocation(d.id, d.data()));
-    }
-  }
-  if (adultSettingsSnap) {
-    for (const d of adultSettingsSnap.docs) {
-      settingsMap.set(d.id, mapLocationSetting(d.id, d.data()));
-    }
-  }
-  if (adultLocsSnap) {
-    for (const d of adultLocsSnap.docs) {
-      locMap.set(d.id, mapMemberLocation(d.id, d.data()));
-    }
-  }
-
-  if (isAdult && myWards.length > 0) {
-    try {
-      const wardDocs = await Promise.all(
-        myWards.flatMap((wardId) => [
-          getDoc(doc(db, "families", familyId, "locationSettings", wardId)).catch(() => null),
-          getDoc(doc(db, "families", familyId, "memberLocations", wardId)).catch(() => null),
-        ]),
-      );
-      for (let i = 0; i < myWards.length; i++) {
-        const wardId = myWards[i]!;
-        const sSnap = wardDocs[i * 2];
-        const lSnap = wardDocs[i * 2 + 1];
-        if (sSnap?.exists()) settingsMap.set(wardId, mapLocationSetting(wardId, sSnap.data()));
-        if (lSnap?.exists()) locMap.set(wardId, mapMemberLocation(wardId, lSnap.data()));
+  let revoked = false;
+  let session = "";
+  const versions: Record<string, string> = {};
+  await Promise.all(
+    members.map(async ({ id, role: targetRole }) => {
+      if (
+        id !== meId &&
+        (!isAdult || (!isAdultLocationViewer(targetRole) && !myWards.includes(id)))
+      )
+        return;
+      const raw = await visibleDocument(familyId, "locationSettings", id);
+      if (id === meId || raw) versions["locationSettings/" + id] = stampKey(raw?.["updated_at"]);
+      if (!raw) return;
+      const setting = mapLocationSetting(id, raw);
+      if (id === meId && youth) {
+        revoked =
+          !!raw["grant_at"] &&
+          (!consent?.grantedAt || stampKey(raw["grant_at"]) !== stampKey(consent.grantedAt));
+        if (setting.state === "sharing" && (!raw["grant_at"] || revoked)) return;
+        if (setting.state === "paused") setting.paused_until = null;
       }
-    } catch {
-      /* Ignore unreadable ward entries when audience is restricted */
-    }
-  }
-
+      settingsMap.set(id, setting);
+      if (setting.state !== "sharing") return;
+      if (id === meId) session = stampKey(raw["updated_at"]);
+      const point = await visibleDocument(familyId, "memberLocations", id);
+      if (
+        point &&
+        (isAdultLocationViewer(targetRole) ||
+          (raw["updated_at"] && stampKey(point["sharing_at"]) === stampKey(raw["updated_at"])))
+      )
+        locMap.set(id, mapMemberLocation(id, point));
+    }),
+  );
   const nowMs = Date.now();
   const s = settingsMap.get(meId);
-  const youth = role === "child" || role === "teen";
   const guardianIds = guardians
     .filter((g) => g.child_member_id === meId)
     .map((g) => g.guardian_member_id);
@@ -305,12 +252,11 @@ export async function readMap(
   const viewers = members.filter(
     (m) =>
       m.id !== meId &&
-      (guardianIds.includes(m.id) ||
-        (!youth &&
-          isAdultLocationViewer(m.role) &&
-          (audience === "family" || audience === "adults"))),
+      isAdultLocationViewer(m.role) &&
+      (youth
+        ? consent?.grantedAt && consent.guardian === m.id
+        : audience !== "guardians" || guardianIds.includes(m.id)),
   );
-
   return {
     ok: true,
     serverNow: new Date(nowMs).toISOString(),
@@ -322,6 +268,11 @@ export async function readMap(
       pausedUntil: s?.paused_until ?? null,
       history: s?.history_enabled ?? true,
     },
+    consent,
+    wards,
+    revoked,
+    session,
+    versions,
     viewers: viewers.map((v) => v.id),
     guardians: guardianIds,
     members: members.map((m) => {
@@ -329,8 +280,7 @@ export async function readMap(
       const setting = canInspectMember ? settingsMap.get(m.id) : undefined;
       const isPaused =
         setting?.state === "paused" &&
-        setting.paused_until !== null &&
-        Date.parse(setting.paused_until) > nowMs;
+        (setting.paused_until === null || Date.parse(setting.paused_until) > nowMs);
       const isSharing =
         setting !== undefined && effectiveSharing(setting.state, setting.paused_until, nowMs);
       const status = isPaused ? "paused" : isSharing ? "sharing" : "not_shared";
@@ -356,14 +306,25 @@ const sharingSchema = z.object({
   audience: z.enum(["family", "adults", "guardians"]).optional(),
   pausedUntil: z.string().datetime().optional(),
   history: z.boolean().optional(),
+  grantKey: z.string().optional(),
+  expectedUid: z.string().optional(),
+  expectedFamily: z.string().optional(),
 });
 
-export async function setSharing(input: z.infer<typeof sharingSchema>): Promise<{ ok: boolean }> {
+export async function setSharing(
+  input: z.infer<typeof sharingSchema>,
+): Promise<{ ok: boolean; session?: string }> {
   const parsed = sharingSchema.safeParse(input);
   if (!parsed.success) return { ok: false };
   const data = parsed.data;
   const ctx = await resolveMyFamily();
-  if (!ctx || !mayEnableLocation(ctx.role)) return { ok: false };
+  if (
+    !ctx ||
+    (data.expectedUid && data.expectedUid !== ctx.uid) ||
+    (data.expectedFamily && data.expectedFamily !== ctx.familyId) ||
+    !mayEnableLocation(ctx.role)
+  )
+    return { ok: false };
 
   const settingRef = doc(db, "families", ctx.familyId, "locationSettings", ctx.meId);
   const locRef = doc(db, "families", ctx.familyId, "memberLocations", ctx.meId);
@@ -377,19 +338,31 @@ export async function setSharing(input: z.infer<typeof sharingSchema>): Promise<
     handleFirestoreError(error, OperationType.GET, path);
   }
 
+  if (!existingSnap || !existingLocSnap) return { ok: false };
   const prev = existingSnap.exists() ? existingSnap.data() : null;
   const isYouth = ctx.role === "child" || ctx.role === "teen";
-  const defaultAudience: LocationAudience = isYouth ? "guardians" : "adults";
-  const requestedAudience = isYouth && data.audience === "family" ? "guardians" : data.audience;
-  const nextAudience: LocationAudience =
-    requestedAudience ?? (prev?.["audience"] as LocationAudience | undefined) ?? defaultAudience;
+  const grant =
+    isYouth && data.state === "sharing"
+      ? await readAuthorization(ctx.familyId, ctx.meId)
+      : undefined;
+  if (
+    isYouth &&
+    data.state === "sharing" &&
+    (!grant?.grantedAt || data.grantKey !== stampKey(grant.grantedAt))
+  )
+    return { ok: false };
+  const grantFields = grant?.grantedAt ? { grant_at: grant.grantedAt } : {};
+  const nextAudience: LocationAudience = isYouth
+    ? "guardians"
+    : (data.audience ?? (prev?.["audience"] as LocationAudience | undefined) ?? "adults");
   const nextHistory =
     data.history !== undefined ? data.history : prev?.["history_enabled"] !== false;
-  const nextPausedUntil = data.state === "paused" ? (data.pausedUntil ?? null) : null;
+  const nextPausedUntil = !isYouth && data.state === "paused" ? (data.pausedUntil ?? null) : null;
 
   const batch = writeBatch(db);
   if (existingSnap.exists()) {
     batch.update(settingRef, {
+      ...grantFields,
       state: data.state,
       audience: nextAudience,
       paused_until: nextPausedUntil,
@@ -401,6 +374,7 @@ export async function setSharing(input: z.infer<typeof sharingSchema>): Promise<
       member_id: ctx.meId,
       family_id: ctx.familyId,
       user_id: ctx.uid,
+      ...grantFields,
       state: data.state,
       audience: nextAudience,
       paused_until: nextPausedUntil,
@@ -410,7 +384,7 @@ export async function setSharing(input: z.infer<typeof sharingSchema>): Promise<
     });
   }
 
-  if (data.state !== "sharing") {
+  if (isYouth || data.state !== "sharing") {
     batch.delete(locRef);
   } else if (existingLocSnap.exists()) {
     batch.update(locRef, {
@@ -440,6 +414,12 @@ export async function setSharing(input: z.infer<typeof sharingSchema>): Promise<
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+    return { ok: false };
+  }
+  clearLocationMemory(ctx.familyId, ctx.meId);
+  if (grant) {
+    const saved = await getDoc(settingRef);
+    return { ok: true, session: stampKey(saved.data()?.["updated_at"]) };
   }
   return { ok: true };
 }
@@ -448,15 +428,27 @@ const fixSchema = z.object({
   lat: z.number().finite().min(-90).max(90),
   lng: z.number().finite().min(-180).max(180),
   accuracy: z.number().finite().positive().max(5000),
+  session: z.string().optional(),
+  expectedUid: z.string().optional(),
+  expectedFamily: z.string().optional(),
   speed: z.number().finite().min(0).max(100).optional(),
 });
 
-export async function sendLocation(input: z.infer<typeof fixSchema>): Promise<{ ok: boolean }> {
+export async function sendLocation(
+  input: z.infer<typeof fixSchema>,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean }> {
   const parsed = fixSchema.safeParse(input);
   if (!parsed.success) return { ok: false };
   const data = parsed.data;
   const ctx = await resolveMyFamily();
-  if (!ctx || !mayEnableLocation(ctx.role)) return { ok: false };
+  if (
+    !ctx ||
+    (data.expectedUid && data.expectedUid !== ctx.uid) ||
+    (data.expectedFamily && data.expectedFamily !== ctx.familyId) ||
+    !mayEnableLocation(ctx.role)
+  )
+    return { ok: false };
 
   const settingRef = doc(db, "families", ctx.familyId, "locationSettings", ctx.meId);
   let settingSnap;
@@ -469,8 +461,19 @@ export async function sendLocation(input: z.infer<typeof fixSchema>): Promise<{ 
       `families/${ctx.familyId}/locationSettings/${ctx.meId}`,
     );
   }
-  if (!settingSnap.exists()) return { ok: false };
-  const s = mapLocationSetting(ctx.meId, settingSnap.data());
+  if (!settingSnap?.exists()) return { ok: false };
+  const raw = settingSnap.data();
+  const youth = !isAdultLocationViewer(ctx.role);
+  if (
+    youth &&
+    (raw["state"] !== "sharing" ||
+      !raw["grant_at"] ||
+      !data.session ||
+      data.session !== stampKey(raw["updated_at"]))
+  )
+    return { ok: false };
+  const epoch = youth ? { sharing_at: raw["updated_at"] } : {};
+  const s = mapLocationSetting(ctx.meId, raw);
   const now = Date.now();
   if (!effectiveSharing(s.state, s.paused_until, now)) return { ok: false };
 
@@ -506,12 +509,14 @@ export async function sendLocation(input: z.infer<typeof fixSchema>): Promise<{ 
     }
   }
 
+  if (signal?.aborted) return { ok: false };
   const locPath = `families/${ctx.familyId}/memberLocations/${ctx.meId}`;
   try {
     await setDoc(doc(db, "families", ctx.familyId, "memberLocations", ctx.meId), {
       member_id: ctx.meId,
       family_id: ctx.familyId,
       user_id: ctx.uid,
+      ...epoch,
       lat: data.lat,
       lng: data.lng,
       accuracy_m: data.accuracy,
@@ -521,10 +526,13 @@ export async function sendLocation(input: z.infer<typeof fixSchema>): Promise<{ 
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, locPath);
+    return { ok: false };
   }
 
+  if (signal?.aborted) return { ok: false };
   // Server-side place arrival/departure evaluation (best-effort; never alters trips or blocks fixes)
-  void notifyPlaceCheckApi(ctx.familyId, data.lat, data.lng, data.accuracy).catch(() => {});
+  if (!youth)
+    void notifyPlaceCheckApi(ctx.familyId, data.lat, data.lng, data.accuracy).catch(() => {});
 
   if (s.history_enabled) {
     const fix: Fix = { lat: data.lat, lng: data.lng, accuracy: data.accuracy, at: now };
@@ -543,6 +551,7 @@ export async function sendLocation(input: z.infer<typeof fixSchema>): Promise<{ 
       activeTripByMember.set(key, { id: tripId, startedAt, fixes: [...trimmed] });
       try {
         await setDoc(doc(db, "families", ctx.familyId, "trips", tripId), {
+          ...epoch,
           id: tripId,
           family_id: ctx.familyId,
           member_id: ctx.meId,
@@ -570,6 +579,8 @@ export async function sendLocation(input: z.infer<typeof fixSchema>): Promise<{ 
           OperationType.CREATE,
           `families/${ctx.familyId}/trips/${tripId}`,
         );
+        clearLocationMemory(ctx.familyId, ctx.meId);
+        return { ok: false };
       }
     } else if (active) {
       active.fixes.push(fix);
@@ -604,6 +615,8 @@ export async function sendLocation(input: z.infer<typeof fixSchema>): Promise<{ 
             OperationType.UPDATE,
             `families/${ctx.familyId}/trips/${active.id}`,
           );
+          clearLocationMemory(ctx.familyId, ctx.meId);
+          return { ok: false };
         }
       }
     }
@@ -666,6 +679,7 @@ export async function saveSavedPlace(
     return { ok: true, id: placeId };
   } catch (error) {
     handleFirestoreError(error, data.id ? OperationType.UPDATE : OperationType.CREATE, path);
+    return { ok: false, error: "save" };
   }
 }
 
@@ -683,5 +697,6 @@ export async function deleteSavedPlace(
     return { ok: true };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+    return { ok: false, error: "save" };
   }
 }

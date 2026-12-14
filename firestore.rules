@@ -744,7 +744,7 @@ service cloud.firestore {
 
     function isValidLocationSetting(data, familyId, memberId) {
       return data.keys().hasAll(['member_id', 'family_id', 'user_id', 'state', 'audience', 'history_enabled', 'created_at', 'updated_at'])
-        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'state', 'audience', 'paused_until', 'history_enabled', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'state', 'audience', 'paused_until', 'grant_at', 'history_enabled', 'created_at', 'updated_at'])
         && data.member_id == memberId
         && data.family_id == familyId
         && isValidId(data.user_id)
@@ -758,7 +758,7 @@ service cloud.firestore {
 
     function isValidMemberLocation(data, familyId, memberId) {
       return data.keys().hasAll(['member_id', 'family_id', 'user_id', 'lat', 'lng', 'accuracy_m', 'audience', 'updated_at'])
-        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'lat', 'lng', 'accuracy_m', 'speed_mps', 'audience', 'updated_at'])
+        && data.keys().hasOnly(['member_id', 'family_id', 'user_id', 'lat', 'lng', 'accuracy_m', 'speed_mps', 'sharing_at', 'audience', 'updated_at'])
         && data.member_id == memberId
         && data.family_id == familyId
         && isValidId(data.user_id)
@@ -772,7 +772,7 @@ service cloud.firestore {
 
     function isValidTrip(data, familyId, tripId) {
       return data.keys().hasAll(['id', 'family_id', 'member_id', 'user_id', 'status', 'started_at', 'start_lat', 'start_lng', 'distance_m', 'max_speed_mps', 'audience', 'created_at'])
-        && data.keys().hasOnly(['id', 'family_id', 'member_id', 'user_id', 'status', 'started_at', 'ended_at', 'start_place_id', 'end_place_id', 'start_lat', 'start_lng', 'end_lat', 'end_lng', 'distance_m', 'duration_s', 'avg_speed_mps', 'max_speed_mps', 'ended_reason', 'audience', 'created_at'])
+        && data.keys().hasOnly(['id', 'family_id', 'member_id', 'user_id', 'status', 'started_at', 'ended_at', 'start_place_id', 'end_place_id', 'start_lat', 'start_lng', 'end_lat', 'end_lng', 'distance_m', 'duration_s', 'avg_speed_mps', 'max_speed_mps', 'ended_reason', 'sharing_at', 'audience', 'created_at'])
         && data.id == tripId
         && data.family_id == familyId
         && isValidId(data.member_id)
@@ -911,9 +911,84 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Milestone 6: Family Safety Helpers & Schema Validators
     // -------------------------------------------------------------------------
+    function settingPath(f, m) {
+      return /databases/$(database)/documents/families/$(f)/locationSettings/$(m);
+    }
+    function pointPath(f, m) {
+      return /databases/$(database)/documents/families/$(f)/memberLocations/$(m);
+    }
+    function proofPath(f, m) {
+      return /databases/$(database)/documents/families/$(f)/locationVerifications/$(m);
+    }
+    function grantPath(f, m) {
+      return /databases/$(database)/documents/families/$(f)/locationGrants/$(m);
+    }
+    function activeLocationMember(f, m, uid, roles) {
+      let member = get(memberDocPath(f, m)).data;
+      let idx = get(memberIndexPath(f, uid)).data;
+      return member.status == 'active' && member.user_id == uid && member.role in roles
+        && idx.status == 'active' && idx.member_id == m && idx.role == member.role;
+    }
+    // Only a trusted verifier can issue a proof. Reassignment invalidates the old proof.
+    function validPair(f, m, proof) {
+      let id = proof.guardian_id + '_' + m;
+      let pair = get(/databases/$(database)/documents/families/$(f)/guardians/$(id)).data;
+      return proof.verified_at is timestamp && proof.assignment_at == pair.created_at
+        && pair.guardian_member_id == proof.guardian_id && pair.child_member_id == m
+        && activeLocationMember(f, proof.guardian_id, proof.guardian_uid, ['owner','adult'])
+        && activeLocationMember(f, m, proof.youth_uid, ['child','teen']);
+    }
+    function currentGrant(f, m, setting, viewer) {
+      let proof = get(proofPath(f,m)).data;
+      let grant = get(grantPath(f,m)).data;
+      return setting.audience == 'guardians' && setting.user_id == proof.youth_uid
+        && setting.grant_at == grant.granted_at && grant.granted_at is timestamp
+        && grant.verified_at == proof.verified_at && grant.guardian_id == proof.guardian_id
+        && (!viewer || request.auth.uid == proof.guardian_uid)
+        && validPair(f,m,proof);
+    }
+    function mayGrant(f,m) {
+      let proof = get(proofPath(f,m)).data;
+      let d = request.resource.data;
+      return isFamilyAdult(f) && request.auth.uid == proof.guardian_uid
+        && validPair(f,m,proof) && d.keys().hasOnly(['guardian_id','verified_at','granted_at'])
+        && d.guardian_id == proof.guardian_id && d.verified_at == proof.verified_at
+        && d.granted_at == request.time && !existsAfter(pointPath(f,m));
+    }
+    function validSharingChoice(f,m,d) {
+      return (
+          (isFamilyAdult(f) && !('grant_at' in d)
+            && activeLocationMember(f,m,request.auth.uid,['owner','adult'])
+            && (!existsAfter(pointPath(f,m)) || getAfter(pointPath(f,m)).data.audience == d.audience))
+          || (memberRole(f) in ['child','teen'] && d.get('paused_until',null) == null
+            && currentGrant(f,m,d,false) && !existsAfter(pointPath(f,m)))
+        );
+    }
+    function mayPublish(f,m,d,trip) {
+      let setting = getAfter(settingPath(f,m)).data;
+      return myMemberId(f) == m && d.user_id == request.auth.uid
+        && setting.user_id == request.auth.uid && setting.state == 'sharing'
+        && d.audience == setting.audience && (!trip || setting.history_enabled)
+        && ((isFamilyAdult(f) && !('grant_at' in setting) && !('sharing_at' in d)
+              && activeLocationMember(f,m,request.auth.uid,['adult','owner']))
+          || (memberRole(f) in ['child','teen'] && d.sharing_at == setting.updated_at
+              && currentGrant(f,m,setting,false)));
+    }
+    function locationViewer(f,m,d,trip) {
+      let setting = get(settingPath(f,m)).data;
+      return setting.state == 'sharing' && setting.audience == d.audience
+        && (!trip || setting.history_enabled)
+        && ((!('grant_at' in setting) && !('sharing_at' in d)
+              && activeLocationMember(f,m,setting.user_id,['adult','owner'])
+              && canViewAudience(f,m,d.audience))
+          || ('grant_at' in setting && d.sharing_at == setting.updated_at
+              && currentGrant(f,m,setting,true)));
+    }
     function isMemberSharingNow(familyId, memberId) {
-      return exists(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId))
-        && get(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId)).data.state == 'sharing';
+      return isFamilyAdult(familyId)
+        && activeLocationMember(familyId,memberId,request.auth.uid,['owner','adult'])
+        && getAfter(settingPath(familyId,memberId)).data.state == 'sharing'
+        && !('grant_at' in getAfter(settingPath(familyId,memberId)).data);
     }
 
     function isValidCoordFields(data) {
@@ -1842,6 +1917,8 @@ service cloud.firestore {
               && resource.data.role != 'owner'
               && resource.data.status != 'removed'
               && (request.resource.data.role in ['adult', 'teen', 'child'])
+              && ((resource.data.role == 'adult') == (request.resource.data.role == 'adult')
+                  || (!existsAfter(settingPath(familyId,memberId)) && !existsAfter(pointPath(familyId,memberId))))
               && onlyChangedFields(['role', 'updated_at'])
             )
             // Owner removes a non-owner member (or invited member)
@@ -1945,7 +2022,10 @@ service cloud.firestore {
           && (get(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.child_member_id)).data.role in ['teen', 'child']);
 
         allow update: if false;
-        allow delete: if isFamilyOwner(familyId)
+        allow delete: if (!exists(grantPath(familyId,resource.data.child_member_id))
+            || get(grantPath(familyId,resource.data.child_member_id)).data.guardian_id != resource.data.guardian_member_id
+            || !existsAfter(pointPath(familyId,resource.data.child_member_id)))
+          && (isFamilyOwner(familyId)
           || (
             isFamilyMember(familyId)
             && (
@@ -1953,7 +2033,7 @@ service cloud.firestore {
               || resource.data.child_member_id == myMemberId(familyId)
             )
             && !existsAfter(memberIndexPath(familyId, request.auth.uid))
-          );
+          ));
       }
 
       // -----------------------------------------------------------------------
@@ -2131,103 +2211,78 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       // Location Settings (/families/{familyId}/locationSettings/{memberId})
       // -----------------------------------------------------------------------
+      // One independently verified guardian per youth. No client writes to proof records.
+      match /locationVerifications/{m} {
+        allow get: if isFamilyMember(familyId) && (myMemberId(familyId) == m
+            || (isFamilyAdult(familyId) && isGuardianOf(familyId,m)
+              && (resource == null || resource.data.guardian_uid == request.auth.uid)))
+          && (resource == null || validPair(familyId,m,resource.data));
+      }
+      match /locationGrants/{m} {
+        allow get: if isFamilyMember(familyId) && (isFamilyOwner(familyId) || myMemberId(familyId) == m
+          || (isFamilyAdult(familyId) && isGuardianOf(familyId,m)));
+        allow create, update: if mayGrant(familyId,m);
+        allow delete: if isFamilyAdult(familyId) && resource.data.guardian_id == myMemberId(familyId)
+          && !existsAfter(pointPath(familyId,m));
+      }
       match /locationSettings/{memberId} {
-        allow get: if isFamilyMember(familyId)
-          && isValidId(memberId)
-          && (
-            myMemberId(familyId) == memberId
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, memberId) && resource == null)
-            || (resource != null && canViewAudience(familyId, memberId, resource.data.audience))
-          );
-        allow list: if isFamilyMember(familyId)
-          && (
-            resource.data.user_id == request.auth.uid
-            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
-          );
-
-        allow create: if isFamilyMember(familyId)
-          && isValidId(memberId)
+        allow get: if isFamilyMember(familyId) && (myMemberId(familyId) == memberId
+          || (resource != null && resource.data.state == 'sharing' && (
+            (!('grant_at' in resource.data)
+              && activeLocationMember(familyId,memberId,resource.data.user_id,['adult','owner'])
+              && canViewAudience(familyId,memberId,resource.data.audience))
+            || ('grant_at' in resource.data && currentGrant(familyId,memberId,resource.data,true))
+          )));
+        allow create, update: if isFamilyMember(familyId) && isValidId(memberId)
           && memberId == myMemberId(familyId)
-          && isValidLocationSetting(request.resource.data, familyId, memberId)
+          && isValidLocationSetting(request.resource.data,familyId,memberId)
           && request.resource.data.user_id == request.auth.uid
-          && (
-            request.resource.data.state == 'sharing'
-            || !existsAfter(/databases/$(database)/documents/families/$(familyId)/memberLocations/$(memberId))
-          )
-          && request.resource.data.created_at == request.time
-          && request.resource.data.updated_at == request.time;
-
-        allow update: if isFamilyMember(familyId)
-          && isValidId(memberId)
-          && memberId == myMemberId(familyId)
-          && isValidLocationSetting(request.resource.data, familyId, memberId)
-          && unchangedFields(['member_id', 'family_id', 'user_id', 'created_at'])
-          && (
-            request.resource.data.state == 'sharing'
-            || !existsAfter(/databases/$(database)/documents/families/$(familyId)/memberLocations/$(memberId))
-          )
-          && request.resource.data.updated_at == request.time;
-
-        allow delete: if isFamilyOwner(familyId)
-          || (isFamilyMember(familyId) && memberId == myMemberId(familyId));
+          && (resource == null ? request.resource.data.created_at == request.time
+              : unchangedFields(['member_id','family_id','user_id','created_at']))
+          && request.resource.data.updated_at == request.time
+          && (request.resource.data.state == 'sharing'
+            ? validSharingChoice(familyId,memberId,request.resource.data)
+            : !existsAfter(/databases/$(database)/documents/families/$(familyId)/memberLocations/$(memberId)));
+        allow delete: if isFamilyMember(familyId)
+          && (myMemberId(familyId) == memberId || (isFamilyOwner(familyId)
+            && (getAfter(memberDocPath(familyId,memberId)).data.status == 'removed'
+                || getAfter(memberDocPath(familyId,memberId)).data.role != get(memberDocPath(familyId,memberId)).data.role)))
+          && !existsAfter(pointPath(familyId,memberId));
       }
-
-      // -----------------------------------------------------------------------
-      // Member Live Locations (/families/{familyId}/memberLocations/{memberId})
-      // -----------------------------------------------------------------------
       match /memberLocations/{memberId} {
-        allow get: if isFamilyMember(familyId)
-          && isValidId(memberId)
-          && (
-            myMemberId(familyId) == memberId
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, memberId) && resource == null)
-            || (resource != null && canViewAudience(familyId, memberId, resource.data.audience))
-          );
-        allow list: if isFamilyMember(familyId)
-          && (
-            resource.data.user_id == request.auth.uid
-            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
-          );
-
-        allow create, update: if isFamilyMember(familyId)
-          && isValidId(memberId)
-          && memberId == myMemberId(familyId)
-          && isValidMemberLocation(request.resource.data, familyId, memberId)
-          && request.resource.data.user_id == request.auth.uid
-          && exists(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId))
-          && get(/databases/$(database)/documents/families/$(familyId)/locationSettings/$(memberId)).data.state == 'sharing'
-          && request.resource.data.updated_at == request.time;
-
-        allow delete: if isFamilyOwner(familyId)
-          || (isFamilyMember(familyId) && memberId == myMemberId(familyId));
+        allow get: if isFamilyMember(familyId) && (myMemberId(familyId) == memberId
+          || (resource != null && locationViewer(familyId,memberId,resource.data,false)));
+        allow create, update: if isFamilyMember(familyId) && isValidId(memberId)
+          && memberId == myMemberId(familyId) && request.resource.data.user_id == request.auth.uid
+          && getAfter(settingPath(familyId,memberId)).data.state == 'sharing'
+          && isValidMemberLocation(request.resource.data,familyId,memberId)
+          && request.resource.data.updated_at == request.time
+          && mayPublish(familyId,memberId,request.resource.data,false);
+        allow delete: if isFamilyMember(familyId) && (myMemberId(familyId) == memberId
+          || (isFamilyOwner(familyId) && (!existsAfter(settingPath(familyId,memberId))
+              || !existsAfter(/databases/$(database)/documents/families/$(familyId)/guardians/$(get(grantPath(familyId,memberId)).data.guardian_id + '_' + memberId))))
+          || (isFamilyAdult(familyId) && get(proofPath(familyId,memberId)).data.guardian_uid == request.auth.uid
+            && (!existsAfter(grantPath(familyId,memberId))
+              || getAfter(grantPath(familyId,memberId)).data.granted_at == request.time
+              || !existsAfter(memberIndexPath(familyId,request.auth.uid)))));
       }
-
-      // -----------------------------------------------------------------------
-      // Trips History (/families/{familyId}/trips/{tripId})
-      // -----------------------------------------------------------------------
       match /trips/{tripId} {
-        allow get, list: if isFamilyMember(familyId)
-          && (
-            resource.data.user_id == request.auth.uid
-            || canViewAudience(familyId, resource.data.member_id, resource.data.audience)
-          );
-
-        allow create: if isFamilyMember(familyId)
-          && isValidId(tripId)
-          && isValidTrip(request.resource.data, familyId, tripId)
+        allow get, list: if isFamilyMember(familyId) && (
+          resource.data.member_id == myMemberId(familyId)
+          || locationViewer(familyId,resource.data.member_id,resource.data,true));
+        allow create: if isFamilyMember(familyId) && isValidId(tripId)
           && request.resource.data.member_id == myMemberId(familyId)
           && request.resource.data.user_id == request.auth.uid
-          && request.resource.data.created_at == request.time;
-
-        allow update: if isFamilyMember(familyId)
-          && isValidId(tripId)
-          && isValidTrip(request.resource.data, familyId, tripId)
-          && resource.data.member_id == myMemberId(familyId)
+          && request.resource.data.created_at == request.time
+          && mayPublish(familyId,request.resource.data.member_id,request.resource.data,true)
+          && isValidTrip(request.resource.data,familyId,tripId);
+        allow update: if isFamilyMember(familyId) && isValidId(tripId)
           && resource.data.user_id == request.auth.uid
-          && unchangedFields(['id', 'family_id', 'member_id', 'user_id', 'started_at', 'start_lat', 'start_lng', 'created_at']);
-
-        allow delete: if isFamilyOwner(familyId)
-          || (isFamilyMember(familyId) && resource.data.member_id == myMemberId(familyId));
+          && unchangedFields(['id','family_id','member_id','user_id','started_at','start_lat','start_lng','created_at','sharing_at','audience'])
+          && mayPublish(familyId,request.resource.data.member_id,request.resource.data,true)
+          && isValidTrip(request.resource.data,familyId,tripId);
+        allow delete: if isFamilyMember(familyId) && resource.data.member_id == myMemberId(familyId)
+          && resource.data.user_id == request.auth.uid;
       }
 
       // -----------------------------------------------------------------------
@@ -2842,16 +2897,16 @@ service cloud.firestore {
           && isValidId(sosId)
           && (
             resource.data.memberId == myMemberId(familyId)
-            || isFamilyOwner(familyId)
+            || (isFamilyOwner(familyId) && (resource.data.audienceScope == 'adults' || resource.data.lat == null))
             || (isFamilyAdult(familyId) && resource.data.audienceScope == 'adults')
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.memberId))
+            || (isFamilyAdult(familyId) && resource.data.lat == null && isGuardianOf(familyId, resource.data.memberId))
           );
         allow list: if isFamilyMember(familyId)
           && (
             resource.data.memberId == myMemberId(familyId)
-            || isFamilyOwner(familyId)
+            || (isFamilyOwner(familyId) && (resource.data.audienceScope == 'adults' || resource.data.lat == null))
             || (isFamilyAdult(familyId) && resource.data.audienceScope == 'adults')
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.memberId))
+            || (isFamilyAdult(familyId) && resource.data.lat == null && isGuardianOf(familyId, resource.data.memberId))
           );
 
         allow create: if isFamilyMember(familyId)
@@ -2970,7 +3025,7 @@ service cloud.firestore {
       // Check-ins (/families/{familyId}/checkIns/{checkInId})
       // -----------------------------------------------------------------------
       match /checkIns/{checkInId} {
-        allow get, list: if isFamilyMember(familyId)
+        allow get, list: if isFamilyMember(familyId) && ((resource.data.lat == null && resource.data.placeId == null) || get(memberDocPath(familyId,resource.data.memberId)).data.role in ['adult','owner'])
           && (
             resource.data.memberId == myMemberId(familyId)
             || canViewAudience(familyId, resource.data.memberId, resource.data.audience)
@@ -2979,6 +3034,7 @@ service cloud.firestore {
         allow create: if isFamilyMember(familyId)
           && isValidId(checkInId)
           && isValidCheckIn(request.resource.data, familyId)
+          && (activeLocationMember(familyId,myMemberId(familyId),request.auth.uid,['adult','owner']) || (request.resource.data.placeId == null && request.resource.data.audience == 'guardians'))
           && request.resource.data.memberId == myMemberId(familyId)
           && (request.resource.data.lat == null || isMemberSharingNow(familyId, myMemberId(familyId)))
           && request.resource.data.createdAt == request.time;
@@ -3066,6 +3122,7 @@ service cloud.firestore {
         allow create: if isFamilyMember(familyId)
           && isValidId(alertId)
           && isValidSafetyAlert(request.resource.data)
+          && (request.resource.data.placeId == null || activeLocationMember(familyId,myMemberId(familyId),request.auth.uid,['adult','owner']))
           && request.resource.data.subjectMemberId == myMemberId(familyId)
           && request.resource.data.createdAt == request.time
           && (
