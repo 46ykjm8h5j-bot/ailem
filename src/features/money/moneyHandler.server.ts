@@ -238,6 +238,26 @@ function buildAuditWrite(
   );
 }
 
+// Early rejection only. The caller's token and the account rule enforce the
+// current assignment again at commit, including revocation mid-transaction.
+async function requireMoneyAccess(actor: VerifiedActor, child: string) {
+  if (!isValidId(child)) throw new Error("invalid_input");
+  if (!isAdultRole(actor.role)) {
+    if (child !== actor.memberId) throw new Error("forbidden");
+    return;
+  }
+  const pair = await firestoreGetDoc(
+    `families/${actor.familyId}/guardians/${actor.memberId}_${child}`,
+    actor.idToken,
+  );
+  if (
+    child === actor.memberId ||
+    pair?.data["child_member_id"] !== child ||
+    pair.data["guardian_member_id"] !== actor.memberId
+  )
+    throw new Error("forbidden");
+}
+
 async function handleAddMoneyEntry(actor: VerifiedActor, body: Record<string, unknown>) {
   if (!isAdultRole(actor.role)) {
     return jsonResponse({ error: "forbidden" }, 403);
@@ -261,6 +281,7 @@ async function handleAddMoneyEntry(actor: VerifiedActor, body: Record<string, un
     return jsonResponse({ error: "invalid_input" }, 400);
   }
 
+  await requireMoneyAccess(actor, childMemberId);
   const tx = await beginFirestoreTransaction(actor.idToken);
   try {
     const accDoc = await getDocInTransaction(
@@ -325,6 +346,7 @@ async function handleMoveBetweenBuckets(actor: VerifiedActor, body: Record<strin
     return jsonResponse({ error: "invalid_input" }, 400);
   }
 
+  await requireMoneyAccess(actor, childMemberId);
   const adult = isAdultRole(actor.role);
   if (!adult && childMemberId !== actor.memberId) {
     return jsonResponse({ error: "forbidden" }, 403);
@@ -465,6 +487,7 @@ async function handleDecidePurchaseRequest(actor: VerifiedActor, body: Record<st
 
     const reqData = reqDoc.data;
     const childMemberId = String(reqData["childMemberId"] ?? "");
+    await requireMoneyAccess(actor, childMemberId);
     const status = String(reqData["status"] ?? "");
     const kind = String(reqData["kind"] ?? "purchase") as PurchaseRequestKind;
     const amountMinor = Number(reqData["amountMinor"] ?? 0);
@@ -703,24 +726,19 @@ function parseAllowanceRuleDoc(
 async function handleSettleAllowances(actor: VerifiedActor, body: Record<string, unknown>) {
   const adult = isAdultRole(actor.role);
   const requestedChild = body["childMemberId"];
-  const targetChildId = adult
-    ? isValidId(requestedChild)
-      ? requestedChild
-      : null
-    : actor.memberId;
-
-  const queryOptions = targetChildId
-    ? {
-        where: {
-          fieldFilter: {
-            field: { fieldPath: "childMemberId" },
-            op: "EQUAL" as const,
-            value: { stringValue: targetChildId } as FirestoreValue,
-          },
-        },
-        limit: 50,
-      }
-    : { limit: 50 };
+  const targetChildId = requestedChild ?? (adult ? null : actor.memberId);
+  if (!isValidId(targetChildId)) throw new Error("invalid_input");
+  await requireMoneyAccess(actor, targetChildId);
+  const queryOptions = {
+    where: {
+      fieldFilter: {
+        field: { fieldPath: "childMemberId" },
+        op: "EQUAL" as const,
+        value: { stringValue: targetChildId } as FirestoreValue,
+      },
+    },
+    limit: 50,
+  };
 
   const ruleDocs = await firestoreRunQuery(
     `families/${actor.familyId}`,
@@ -737,6 +755,7 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
     const parsedRow = parseAllowanceRuleDoc(row.id, row.data, now);
     if (!parsedRow) continue;
     const { rule, needsStartPeriodMigration } = parsedRow;
+    if (rule.childMemberId !== targetChildId) throw new Error("forbidden");
 
     const duePeriods = rule.active
       ? computeDueAllowancePeriods(rule, now, MAX_MISSED_ALLOWANCE_PERIODS)
@@ -808,6 +827,7 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
         }
         const freshRule = freshParsed.rule;
         if (
+          freshRule.childMemberId !== targetChildId ||
           !freshRule.active ||
           (freshRule.pausedUntil && Date.parse(freshRule.pausedUntil) > now.getTime())
         ) {
@@ -893,6 +913,8 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
           }),
         ];
 
+        if (!Number.isSafeInteger(item.totalAddedMinor + freshRule.amountMinor))
+          throw new Error("invalid_amount");
         await commitFirestoreTransaction(tx, writes, actor.idToken);
         item.periodsSettled.push(period);
         item.totalAddedMinor += freshRule.amountMinor;
@@ -900,6 +922,19 @@ async function handleSettleAllowances(actor: VerifiedActor, body: Record<string,
       } catch (err) {
         await rollbackFirestoreTransaction(tx, actor.idToken);
         if (err instanceof Error && err.message === "tx_conflict") {
+          // An unrelated balance edit can abort a transaction too.
+          const latest = await firestoreGetDoc(
+            `families/${actor.familyId}/allowanceRules/${rule.id}`,
+            actor.idToken,
+          );
+          const paid = latest?.data["lastSettledPeriod"];
+          if (
+            typeof paid !== "string" ||
+            paid < period ||
+            latest?.data["childMemberId"] !== targetChildId ||
+            latest.data["frequency"] !== rule.frequency
+          )
+            throw err;
           item.skippedAlreadyPaid.push(period);
           continue;
         }
@@ -939,17 +974,14 @@ async function handleReverseEntry(actor: VerifiedActor, body: Record<string, unk
       return jsonResponse({ error: "not_found" }, 404);
     }
 
-    const existingRev = await getDocInTransaction(
-      `families/${actor.familyId}/moneyLedger/${revId}`,
-      tx,
-      actor.idToken,
-    );
+    await requireMoneyAccess(actor, String(origDoc.data["accountMemberId"] ?? ""));
+    // The create-only rev_<id> precondition prevents a second reversal.
     const origEntry: Pick<MoneyLedgerEntry, "id" | "reversalOf"> = {
       id: origDoc.id,
       reversalOf:
         typeof origDoc.data["reversalOf"] === "string" ? origDoc.data["reversalOf"] : null,
     };
-    const check = canReverseLedgerEntry(origEntry, Boolean(existingRev));
+    const check = canReverseLedgerEntry(origEntry, false);
     if (!check.ok) {
       await rollbackFirestoreTransaction(tx, actor.idToken);
       return jsonResponse({ error: check.reason }, check.reason === "already_reversed" ? 409 : 400);
@@ -996,6 +1028,16 @@ async function handleReverseEntry(actor: VerifiedActor, body: Record<string, unk
     return jsonResponse({ ok: true, reversalEntryId: revId, balances: next, commitTime });
   } catch (err) {
     await rollbackFirestoreTransaction(tx, actor.idToken);
+    if (
+      err instanceof Error &&
+      err.message === "tx_conflict" &&
+      (await firestoreGetDoc(
+        `families/${actor.familyId}/moneyLedger/${revId}`,
+        actor.idToken,
+      ).catch(() => null))
+    ) {
+      return jsonResponse({ error: "already_reversed" }, 409);
+    }
     throw err;
   }
 }
@@ -1018,6 +1060,7 @@ async function handleGiveOut(actor: VerifiedActor, body: Record<string, unknown>
     return jsonResponse({ error: "invalid_input" }, 400);
   }
 
+  await requireMoneyAccess(actor, childMemberId);
   const adult = isAdultRole(actor.role);
   if (mode === "direct") {
     if (!adult) return jsonResponse({ error: "forbidden" }, 403);

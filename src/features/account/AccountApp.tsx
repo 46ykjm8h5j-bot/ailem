@@ -99,10 +99,6 @@ export function AccountApp() {
   useEffect(() => {
     if (!canUseAi && tab === "ai") setTab("home");
   }, [canUseAi, tab]);
-  const pendingMoneyCount = usePendingMoneyRequestsCount(
-    account.family?.id ?? "",
-    Boolean(account.family?.id && isAdult),
-  );
   const pings = useFamilyPings({
     familyId: account.family?.id ?? "",
     memberId: account.membership?.id ?? "",
@@ -128,6 +124,21 @@ export function AccountApp() {
         .map((g) => g.child_member_id),
     [safetyCtx.guardians, account.membership?.id],
   );
+  const financeIds = useMemo(
+    () =>
+      isAdult
+        ? account.members
+            .filter(
+              (m) =>
+                m.status === "active" &&
+                (m.role === "child" || m.role === "teen") &&
+                guardianChildIds.includes(m.id),
+            )
+            .map((m) => m.id)
+        : [],
+    [isAdult, account.members, guardianChildIds],
+  );
+  const pendingMoneyCount = usePendingMoneyRequestsCount(account.family?.id ?? "", financeIds);
   const messagesState = useFamilyMessages({
     familyId: account.family?.id ?? "",
     memberId: account.membership?.id ?? "",
@@ -389,7 +400,13 @@ export function AccountApp() {
             )}
           </div>
           <div hidden={tab !== "finance"}>
-            {financeMounted && !youth && <AdultMoneyScreen account={account} />}
+            {financeMounted && !youth && (
+              <AdultMoneyScreen
+                key={JSON.stringify([account.family?.id, account.membership?.id, financeIds])}
+                childIds={financeIds}
+                account={account}
+              />
+            )}
           </div>
           <div hidden={tab !== "school"}>
             {tab === "school" && youth && (
@@ -486,6 +503,7 @@ export function AccountApp() {
       </div>
       {childMoneyOpen && youth && account.family && account.membership && (
         <ChildMoneyScreen
+          key={JSON.stringify([account.family.id, account.membership.id])}
           familyId={account.family.id}
           childMemberId={account.membership.id}
           onClose={() => setChildMoneyOpen(false)}

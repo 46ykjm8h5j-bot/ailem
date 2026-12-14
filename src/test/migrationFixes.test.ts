@@ -803,7 +803,7 @@ describe("Migration fixes verification", () => {
     it("enforces append-only auditLog readable only by owner/guardians (preserving Ayla + Family Pings) and adult-only savedPlaces (1-60 chars, 50-500m)", () => {
       const auditBlock = rulesText.match(/match \/auditLog\/\{logId\}[\s\S]*?\n {6}\}/)?.[0] ?? "";
       expect(auditBlock).toContain(
-        "allow get, list: if isFamilyOwner(familyId) || isAssignedGuardian(familyId)",
+        "allow get, list: if (isFamilyOwner(familyId) || isAssignedGuardian(familyId))\n          && resource.data.source != 'money';",
       );
       expect(auditBlock).toContain("request.resource.data.source == 'created via Ayla'");
       expect(auditBlock).toContain("request.resource.data.action == 'invite_created'");

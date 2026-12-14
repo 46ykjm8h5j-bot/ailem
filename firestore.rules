@@ -1200,16 +1200,8 @@ service cloud.firestore {
     }
 
     function currentIsoYearWeek(ts) {
-      let y = ts.year();
-      let rawW = int((ts.dayOfYear() - ts.dayOfWeek() + 10) / 7);
-      let maxW = isoWeeksInYear(y);
-      return rawW < 1
-        ? (string(y - 1) + '-W' + pad2(isoWeeksInYear(y - 1)))
-        : (
-          rawW > maxW
-            ? (string(y + 1) + '-W01')
-            : (string(y) + '-W' + pad2(rawW))
-        );
+      let thursday = ts + duration.value(4 - ts.dayOfWeek(), 'd');
+      return string(thursday.year()) + '-W' + pad2(1 + (thursday.dayOfYear() - 1) / 7);
     }
 
     function currentPeriodForFrequency(frequency, ts) {
@@ -1228,8 +1220,7 @@ service cloud.firestore {
         && p.size() == 8
         && p.matches('^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$')
         && int(p[0:4]) >= 1970
-        && int(p[6:8]) >= 1
-        && int(p[6:8]) <= isoWeeksInYear(int(p[0:4]));
+        && (p[6:8] != '53' || isoWeeksInYear(int(p[0:4])) == 53);
     }
 
     function isValidPeriodForFrequency(frequency, p) {
@@ -1242,23 +1233,14 @@ service cloud.firestore {
     }
 
     function isoWeekPeriodIndex(p) {
-      let y = int(p[0:4]);
-      let w = int(p[6:8]);
-      let daysBefore = 365 * (y - 1) + int((y - 1) / 4) - int((y - 1) / 100) + int((y - 1) / 400);
-      let jan4Dow0 = (dec31Weekday(y - 1) + 4) % 7;
-      let jan4IsoDow = jan4Dow0 == 0 ? 7 : jan4Dow0;
-      return int((daysBefore + 4 - jan4IsoDow) / 7) + (w - 1);
+      // January 4 is always in week one. Shift the epoch to Monday.
+      return int((timestamp.date(int(p[0:4]),1,4).toMillis() + 259200000) / 604800000) + int(p[6:8]);
     }
 
     function periodDistance(frequency, fromPeriod, toPeriod) {
       return frequency == 'monthly'
         ? (monthPeriodIndex(toPeriod) - monthPeriodIndex(fromPeriod))
         : (isoWeekPeriodIndex(toPeriod) - isoWeekPeriodIndex(fromPeriod));
-    }
-
-    function isValidMoneyPeriodForNow(frequency, period, ts) {
-      return isValidPeriodForFrequency(frequency, period)
-        && period <= currentPeriodForFrequency(frequency, ts);
     }
 
     function migratedStartPeriod(ruleData) {
@@ -1277,34 +1259,30 @@ service cloud.firestore {
 
     function isAllowedAllowanceSettlementPeriod(ruleData, period, ts) {
       let freq = ruleData.frequency;
-      let startP = effectiveStartPeriod(ruleData);
+      let startP = ruleData.get('startPeriod', request.resource.data.startPeriod);
       let lastP = ruleData.lastSettledPeriod;
-      return isValidMoneyPeriodForNow(freq, period, ts)
-        && period >= startP
-        && (
-          lastP == null
-            ? (periodDistance(freq, startP, period) >= 0 && periodDistance(freq, startP, period) < 8)
-            : (
-              isValidPeriodForFrequency(freq, lastP)
-              && period > lastP
-              && periodDistance(freq, lastP, period) >= 1
-              && periodDistance(freq, lastP, period) <= 8
-            )
-        );
+      let current = currentPeriodForFrequency(freq,ts);
+      return isValidPeriodForFrequency(freq, period) && period <= current && period >= startP
+        && (period != current || (freq == 'weekly' ? ts.dayOfWeek() >= ruleData.dayOfWeek
+          : ts.day() >= ruleData.dayOfMonth || (ts + duration.value(1,'d')).month() != ts.month()))
+        && (lastP != null || period != startP || period != currentPeriodForFrequency(freq,ruleData.createdAt)
+          || (freq == 'weekly' ? ruleData.createdAt.dayOfWeek() <= ruleData.dayOfWeek
+            : ruleData.createdAt.day() <= ruleData.dayOfMonth))
+        && (lastP == null ? periodDistance(freq, startP, period) < 8
+          : period > lastP && periodDistance(freq, lastP, period) <= 8);
     }
 
-    function calcAllowanceBucketMinor(total, split, bucket) {
-      let spendBase = int((total * split.spendPct) / 100);
-      let saveBase = int((total * split.savePct) / 100);
-      let giveBase = int((total * split.givePct) / 100);
-      let rem = total - (spendBase + saveBase + giveBase);
-      return bucket == 'spend'
-        ? (split.spendPct > 0 ? spendBase + rem : 0)
-        : (
-          bucket == 'save'
-            ? (split.spendPct == 0 && split.savePct > 0 ? saveBase + rem : saveBase)
-            : (split.spendPct == 0 && split.savePct == 0 ? giveBase + rem : giveBase)
-        );
+    // Integer division. Remainder goes to the first enabled bucket.
+    function calcAllowanceBucketMinor(f, id, p, rule) {
+      let s = rule.split;
+      let n = rule.amountMinor;
+      let save = n * s.savePct / 100;
+      let give = n * s.givePct / 100;
+      return n is int && n > 0 && n <= 9000000000000000
+        && s.spendPct >= 0 && s.savePct >= 0 && s.givePct >= 0 && s.spendPct + s.savePct + s.givePct == 100
+        && allowanceSettlementBucketPresent(f,id,p,'spend',s.spendPct > 0 ? n-save-give : 0)
+        && allowanceSettlementBucketPresent(f,id,p,'save',s.spendPct > 0 ? save : (s.savePct > 0 ? n-give : 0))
+        && allowanceSettlementBucketPresent(f,id,p,'give',s.givePct == 100 ? n : give);
     }
 
     function isValidMoneyAccount(data) {
@@ -1314,6 +1292,9 @@ service cloud.firestore {
         && data.spendMinor is int
         && data.saveMinor is int
         && data.giveMinor is int
+        && data.spendMinor >= -9000000000000000 && data.spendMinor <= 9000000000000000
+        && data.saveMinor >= -9000000000000000 && data.saveMinor <= 9000000000000000
+        && data.giveMinor >= -9000000000000000 && data.giveMinor <= 9000000000000000
         && data.lastLedgerIds is list
         && data.lastLedgerIds.size() <= 3
         && data.createdAt is timestamp
@@ -1326,7 +1307,7 @@ service cloud.firestore {
         && isValidId(data.accountMemberId)
         && (data.bucket in ['spend', 'save', 'give'])
         && (data.type in ['allowance', 'bonus', 'chore_reward', 'gift', 'spend', 'transfer_in', 'transfer_out', 'adjustment', 'refund', 'given'])
-        && data.amountMinor is int
+        && data.amountMinor is int && data.amountMinor <= 9000000000000000 && data.amountMinor >= -9000000000000000
         && data.amountMinor != 0
         && data.note is string
         && data.note.size() <= 100
@@ -1340,7 +1321,7 @@ service cloud.firestore {
       return data.keys().hasAll(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'startPeriod', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['childMemberId', 'amountMinor', 'frequency', 'dayOfWeek', 'dayOfMonth', 'split', 'active', 'pausedUntil', 'createdBy', 'startPeriod', 'lastSettledPeriod', 'createdAt', 'updatedAt'])
         && isValidId(data.childMemberId)
-        && data.amountMinor is int
+        && data.amountMinor is int && data.amountMinor <= 9000000000000000 && data.amountMinor >= -9000000000000000
         && data.amountMinor > 0
         && (data.frequency in ['weekly', 'monthly'])
         && (
@@ -1375,7 +1356,7 @@ service cloud.firestore {
         && isValidId(data.childMemberId)
         && (data.kind in ['purchase', 'bucket_move', 'give_out'])
         && isReqString(data.title, 1, 80)
-        && data.amountMinor is int
+        && data.amountMinor is int && data.amountMinor <= 9000000000000000 && data.amountMinor >= -9000000000000000
         && data.amountMinor > 0
         && data.note is string
         && data.note.size() <= 200
@@ -1397,12 +1378,28 @@ service cloud.firestore {
         && isValidId(data.childMemberId)
         && isReqString(data.title, 1, 80)
         && data.targetMinor is int
-        && data.targetMinor > 0
+        && data.targetMinor > 0 && data.targetMinor <= 9000000000000000
         && data.savedMinor is int
-        && data.savedMinor >= 0
+        && data.savedMinor >= 0 && data.savedMinor <= 9000000000000000
         && (data.bucket in ['save', 'give'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    // Finance uses the specific assignment, never a family-wide guardian flag.
+    function moneyGuardian(f, child) {
+      let actor = myMemberId(f);
+      let pair = get(/databases/$(database)/documents/families/$(f)/guardians/$(actor + '_' + child)).data;
+      let youth = get(memberDocPath(f, child)).data;
+      return actor != child && pair.guardian_member_id == actor && pair.child_member_id == child
+        && activeLocationMember(f, actor, request.auth.uid, ['owner','adult'])
+        && activeLocationMember(f, child, youth.user_id, ['child','teen']);
+    }
+
+    function moneyAccess(f, child) {
+      return isFamilyMember(f) && (memberRole(f) in ['child','teen']
+        ? child == myMemberId(f)
+        : moneyGuardian(f, child));
     }
 
     function moneyAccountPath(familyId, childMemberId) {
@@ -1421,132 +1418,65 @@ service cloud.firestore {
       return /databases/$(database)/documents/families/$(familyId)/purchaseRequests/$(requestId);
     }
 
-    function isNewLedgerEntryInBatch(familyId, entryId, childMemberId) {
-      return isValidCompositeId(entryId)
-        && !exists(moneyLedgerPath(familyId, entryId))
-        && existsAfter(moneyLedgerPath(familyId, entryId))
-        && getAfter(moneyLedgerPath(familyId, entryId)).data.accountMemberId == childMemberId
-        && getAfter(moneyLedgerPath(familyId, entryId)).data.createdAt == request.time;
+    // Every referenced entry must be new. Each entry also checks the reverse
+    // link to this account, so the account gate authorizes the entire batch.
+    function newDelta(familyId, entryId, child) {
+      let d = getAfter(moneyLedgerPath(familyId, entryId)).data;
+      return isValidCompositeId(entryId) && !exists(moneyLedgerPath(familyId, entryId)) && d.accountMemberId == child
+        && d.createdAt == request.time ? d : null;
     }
 
-    function ledgerDeltaForBucket(familyId, entryId, bucket) {
-      return getAfter(moneyLedgerPath(familyId, entryId)).data.bucket == bucket
-        ? getAfter(moneyLedgerPath(familyId, entryId)).data.amountMinor
-        : 0;
+    function delta(d, bucket) {
+      return d.bucket == bucket ? d.amountMinor : 0;
     }
 
     function accountBalancesMatchBatchLedger(familyId, childMemberId, beforeSpend, beforeSave, beforeGive, afterData) {
       let ids = afterData.lastLedgerIds;
-      let dSpend = afterData.spendMinor - beforeSpend;
-      let dSave = afterData.saveMinor - beforeSave;
-      let dGive = afterData.giveMinor - beforeGive;
-      let nonNeg = afterData.spendMinor >= 0 && afterData.saveMinor >= 0 && afterData.giveMinor >= 0;
-      return (
-        ids.size() == 1
-        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
-        && dSpend == ledgerDeltaForBucket(familyId, ids[0], 'spend')
-        && dSave == ledgerDeltaForBucket(familyId, ids[0], 'save')
-        && dGive == ledgerDeltaForBucket(familyId, ids[0], 'give')
-        && (
-          nonNeg
-          || (isFamilyOwner(familyId) && getAfter(moneyLedgerPath(familyId, ids[0])).data.type == 'adjustment')
-        )
-      ) || (
-        ids.size() == 2
-        && ids[0] != ids[1]
-        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
-        && isNewLedgerEntryInBatch(familyId, ids[1], childMemberId)
-        && dSpend == (ledgerDeltaForBucket(familyId, ids[0], 'spend') + ledgerDeltaForBucket(familyId, ids[1], 'spend'))
-        && dSave == (ledgerDeltaForBucket(familyId, ids[0], 'save') + ledgerDeltaForBucket(familyId, ids[1], 'save'))
-        && dGive == (ledgerDeltaForBucket(familyId, ids[0], 'give') + ledgerDeltaForBucket(familyId, ids[1], 'give'))
-        && nonNeg
-      ) || (
-        ids.size() == 3
-        && ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2]
-        && isNewLedgerEntryInBatch(familyId, ids[0], childMemberId)
-        && isNewLedgerEntryInBatch(familyId, ids[1], childMemberId)
-        && isNewLedgerEntryInBatch(familyId, ids[2], childMemberId)
-        && dSpend == (
-          ledgerDeltaForBucket(familyId, ids[0], 'spend')
-          + ledgerDeltaForBucket(familyId, ids[1], 'spend')
-          + ledgerDeltaForBucket(familyId, ids[2], 'spend')
-        )
-        && dSave == (
-          ledgerDeltaForBucket(familyId, ids[0], 'save')
-          + ledgerDeltaForBucket(familyId, ids[1], 'save')
-          + ledgerDeltaForBucket(familyId, ids[2], 'save')
-        )
-        && dGive == (
-          ledgerDeltaForBucket(familyId, ids[0], 'give')
-          + ledgerDeltaForBucket(familyId, ids[1], 'give')
-          + ledgerDeltaForBucket(familyId, ids[2], 'give')
-        )
-        && nonNeg
-      );
+      let zero = {'bucket': ''};
+      let a = newDelta(familyId, ids[0], childMemberId);
+      let b = ids.size() > 1 ? newDelta(familyId, ids[1], childMemberId) : zero;
+      let c = ids.size() > 2 ? newDelta(familyId, ids[2], childMemberId) : zero;
+      return ids.toSet().size() == ids.size()
+        && afterData.spendMinor == beforeSpend + delta(a,'spend') + delta(b,'spend') + delta(c,'spend')
+        && afterData.saveMinor == beforeSave + delta(a,'save') + delta(b,'save') + delta(c,'save')
+        && afterData.giveMinor == beforeGive + delta(a,'give') + delta(b,'give') + delta(c,'give')
+        && ((afterData.spendMinor >= 0 && afterData.saveMinor >= 0 && afterData.giveMinor >= 0)
+          || (ids.size() == 1 && isFamilyOwner(familyId) && getAfter(moneyLedgerPath(familyId, ids[0])).data.type == 'adjustment'));
     }
 
-    function isValidAllowanceLedgerForRule(ruleBefore, ruleAfter, period, data) {
-      return ruleBefore.active == true
-        && (ruleBefore.pausedUntil == null || ruleBefore.pausedUntil <= request.time)
-        && ruleBefore.childMemberId == data.accountMemberId
-        && ruleAfter.lastSettledPeriod == period
-        && ruleAfter.updatedAt == request.time
-        && isAllowedAllowanceSettlementPeriod(ruleBefore, period, request.time)
-        && data.amountMinor > 0
-        && data.amountMinor == calcAllowanceBucketMinor(
-          ruleBefore.amountMinor,
-          ruleBefore.split,
-          data.bucket
-        );
-    }
-
-    function isValidDeterministicAllowanceLedger(familyId, entryId, data) {
-      let parts = entryId.split('_');
-      return parts.size() == 3
-        && isValidId(parts[0])
-        && parts[2] == data.bucket
-        && data.type == 'allowance'
-        && data.relatedRequestId == null
-        && data.reversalOf == null
-        && exists(allowanceRulePath(familyId, parts[0]))
-        && existsAfter(allowanceRulePath(familyId, parts[0]))
-        && isValidAllowanceLedgerForRule(
-          get(allowanceRulePath(familyId, parts[0])).data,
-          getAfter(allowanceRulePath(familyId, parts[0])).data,
-          parts[1],
-          data
-        );
+    function isValidDeterministicAllowanceLedger(f, id, d) {
+      let parts = id.split('_');
+      let path = allowanceRulePath(f, parts[0]);
+      let rule = getAfter(path).data;
+      return parts.size() == 3 && id == parts[0] + '_' + rule.lastSettledPeriod + '_' + parts[2]
+        && get(path).data.lastSettledPeriod != parts[1] && rule.updatedAt == request.time
+        && d.amountMinor is int && d.amountMinor > 0 && d.note is string && d.note.size() <= 100
+        && parts[2] in ['spend','save','give']
+        && d == {'accountMemberId':rule.childMemberId, 'bucket':parts[2], 'type':'allowance',
+          'amountMinor':d.amountMinor, 'note':d.note, 'createdBy':myMemberId(f),
+          'createdAt':request.time, 'relatedRequestId':null, 'reversalOf':null};
     }
 
     function isValidBucketTransferLedger(familyId, entryId, data) {
-      let accAfter = getAfter(moneyAccountPath(familyId, data.accountMemberId)).data;
-      return (data.type in ['transfer_out', 'transfer_in'])
-        && data.reversalOf == null
-        && accAfter.lastLedgerIds.size() == 2
-        && accAfter.lastLedgerIds[0] != accAfter.lastLedgerIds[1]
-        && (
-          (data.type == 'transfer_out' && entryId == accAfter.lastLedgerIds[0] && data.amountMinor < 0)
-          || (data.type == 'transfer_in' && entryId == accAfter.lastLedgerIds[1] && data.amountMinor > 0)
-        )
-        && existsAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0]))
-        && existsAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1]))
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.type == 'transfer_out'
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.type == 'transfer_in'
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.accountMemberId == data.accountMemberId
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.accountMemberId == data.accountMemberId
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.bucket
-          != getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.bucket
-        && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.amountMinor
-          == -getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.amountMinor
-        && (
-          isFamilyAdult(familyId)
-          || (
-            data.accountMemberId == myMemberId(familyId)
-            && data.relatedRequestId == null
-            && getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[0])).data.bucket == 'spend'
-            && (getAfter(moneyLedgerPath(familyId, accAfter.lastLedgerIds[1])).data.bucket in ['save', 'give'])
-          )
-        );
+      let ids = getAfter(moneyAccountPath(familyId, data.accountMemberId)).data.lastLedgerIds;
+      return ids.size() == 2 && data.reversalOf == null
+        && (data.type == 'transfer_out' ? entryId == ids[0] : data.type == 'transfer_in' && entryId == ids[1])
+        && validTransferPair(familyId, ids, getAfter(moneyLedgerPath(familyId,ids[0])).data,
+          getAfter(moneyLedgerPath(familyId,ids[1])).data);
+    }
+
+    function validTransferPair(f, ids, debit, credit) {
+      let req = debit.relatedRequestId;
+      return debit.type == 'transfer_out' && credit.type == 'transfer_in'
+        && debit.amountMinor < 0 && credit.amountMinor == -debit.amountMinor
+        && debit.bucket != credit.bucket && credit.relatedRequestId == req
+        && (req == null
+          ? (ids[0].matches('^mv[a-zA-Z0-9-]+_out$') && ids[1].matches('^mv[a-zA-Z0-9-]+_in$')
+            && (memberRole(f) in ['owner','adult'] || (debit.bucket == 'spend' && credit.bucket in ['save', 'give'])))
+          : (ids == ['req_' + req + '_out','req_' + req + '_in']
+            && get(purchaseRequestPath(f, req)).data.kind == 'bucket_move'
+            && get(purchaseRequestPath(f, req)).data.status == 'pending'
+            && getAfter(purchaseRequestPath(f, req)).data.status == 'approved'));
     }
 
     function isValidReversalLedger(familyId, entryId, data) {
@@ -1562,16 +1492,26 @@ service cloud.firestore {
         && data.amountMinor == -get(moneyLedgerPath(familyId, data.reversalOf)).data.amountMinor;
     }
 
-    function allowanceSettlementBucketPresent(familyId, ruleId, period, ruleData, bucket) {
-      let expected = calcAllowanceBucketMinor(ruleData.amountMinor, ruleData.split, bucket);
-      let entryId = ruleId + '_' + period + '_' + bucket;
-      return expected == 0
-        || (
-          !exists(moneyLedgerPath(familyId, entryId))
-          && existsAfter(moneyLedgerPath(familyId, entryId))
-          && getAfter(moneyLedgerPath(familyId, entryId)).data.amountMinor == expected
-          && getAfter(moneyLedgerPath(familyId, entryId)).data.type == 'allowance'
-        );
+    function allowanceSettlementBucketPresent(f, id, p, bucket, expected) {
+      let path = moneyLedgerPath(f, id + '_' + p + '_' + bucket);
+      return expected == 0 ? !existsAfter(path)
+        : !exists(path) && getAfter(path).data.amountMinor == expected && getAfter(path).data.type == 'allowance';
+    }
+
+    function approvedDebit(familyId, requestId, d) {
+      let id = 'req_' + requestId;
+      return d.kind == 'bucket_move'
+        ? (!exists(moneyLedgerPath(familyId,id+'_out')) && !exists(moneyLedgerPath(familyId,id+'_in'))
+          && matchesDebit(getAfter(moneyLedgerPath(familyId,id+'_out')).data,d,requestId,'transfer_out',d.fromBucket,-d.amountMinor)
+          && matchesDebit(getAfter(moneyLedgerPath(familyId,id+'_in')).data,d,requestId,'transfer_in',d.toBucket,d.amountMinor))
+        : !exists(moneyLedgerPath(familyId, 'req_' + requestId))
+          && matchesDebit(getAfter(moneyLedgerPath(familyId,id)).data,d,requestId,
+            d.kind == 'purchase' ? 'spend' : 'given',d.kind == 'purchase' ? 'spend' : 'give',-d.amountMinor);
+    }
+
+    function matchesDebit(entry,d,id,type,bucket,amount) {
+      return entry.accountMemberId == d.childMemberId && entry.relatedRequestId == id
+        && entry.bucket == bucket && entry.type == type && entry.amountMinor == amount;
     }
 
     function isValidPing(data) {
@@ -2337,7 +2277,8 @@ service cloud.firestore {
       // Family Audit Log (/families/{familyId}/auditLog/{logId})
       // -----------------------------------------------------------------------
       match /auditLog/{logId} {
-        allow get, list: if isFamilyOwner(familyId) || isAssignedGuardian(familyId);
+        allow get, list: if (isFamilyOwner(familyId) || isAssignedGuardian(familyId))
+          && resource.data.source != 'money';
 
         allow create: if isVerifiedUser()
           && isValidId(familyId)
@@ -2583,13 +2524,11 @@ service cloud.firestore {
       // exact same atomic transaction/batch.
       // -----------------------------------------------------------------------
       match /moneyAccounts/{childMemberId} {
-        allow get: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && isValidId(childMemberId) && childMemberId == myMemberId(familyId));
-        allow list: if isFamilyAdult(familyId);
+        allow get: if moneyAccess(familyId, childMemberId);
+        allow list: if false;
 
-        allow create: if isFamilyMember(familyId)
-          && isValidId(childMemberId)
-          && (isFamilyAdult(familyId) || childMemberId == myMemberId(familyId))
+        allow create: if isValidId(childMemberId)
+          && moneyAccess(familyId, childMemberId)
           && isValidMoneyAccount(request.resource.data)
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time
@@ -2606,9 +2545,8 @@ service cloud.firestore {
             )
           );
 
-        allow update: if isFamilyMember(familyId)
-          && isValidId(childMemberId)
-          && (isFamilyAdult(familyId) || childMemberId == myMemberId(familyId))
+        allow update: if isValidId(childMemberId)
+          && moneyAccess(familyId, childMemberId)
           && isValidMoneyAccount(request.resource.data)
           && unchangedFields(['currency', 'createdAt'])
           && request.resource.data.updatedAt == request.time
@@ -2630,25 +2568,21 @@ service cloud.firestore {
       // Append-only: create only when coupled to moneyAccounts in the same batch.
       // -----------------------------------------------------------------------
       match /moneyLedger/{entryId} {
-        allow get, list: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && resource.data.accountMemberId == myMemberId(familyId));
+        allow get, list: if isFamilyMember(familyId) && (memberRole(familyId) in ['child','teen']
+          ? resource.data.accountMemberId == myMemberId(familyId)
+          : moneyGuardian(familyId,resource.data.accountMemberId));
 
-        allow create: if isFamilyMember(familyId)
-          && isValidCompositeId(entryId)
+        allow create: if getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.updatedAt == request.time
+          && (entryId in getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.lastLedgerIds)
+          && (request.resource.data.type == 'allowance' && entryId.matches('.*_.*')
+            ? isValidDeterministicAllowanceLedger(familyId, entryId, request.resource.data)
+            : isValidCompositeId(entryId)
           && isValidMoneyLedgerEntry(request.resource.data)
           && request.resource.data.createdBy == myMemberId(familyId)
           && request.resource.data.createdAt == request.time
-          && existsAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId))
-          && getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.updatedAt == request.time
-          && (entryId in getAfter(moneyAccountPath(familyId, request.resource.data.accountMemberId)).data.lastLedgerIds)
           && (
-            // 1. Deterministic recurring allowance settlement (adult or own child)
-            (
-              (isFamilyAdult(familyId) || request.resource.data.accountMemberId == myMemberId(familyId))
-              && isValidDeterministicAllowanceLedger(familyId, entryId, request.resource.data)
-            )
             // 2. Paired bucket transfer (child: own spend -> save/give only; adult: any pair)
-            || isValidBucketTransferLedger(familyId, entryId, request.resource.data)
+            (request.resource.data.type in ['transfer_out','transfer_in'] && isValidBucketTransferLedger(familyId, entryId, request.resource.data))
             // 3. Adult reversal of a non-reversal entry (deterministic id rev_<entryId>)
             || isValidReversalLedger(familyId, entryId, request.resource.data)
             // 4. Adult manual entry or request-approval entry (never allowed for children)
@@ -2657,32 +2591,30 @@ service cloud.firestore {
               && request.resource.data.reversalOf == null
               && (request.resource.data.type in ['allowance', 'bonus', 'chore_reward', 'gift', 'spend', 'adjustment', 'refund', 'given'])
               && (
-                request.resource.data.relatedRequestId == null
+                (request.resource.data.relatedRequestId == null && !entryId.matches('.*_.*'))
                 || (
                   entryId == ('req_' + request.resource.data.relatedRequestId)
-                  && exists(purchaseRequestPath(familyId, request.resource.data.relatedRequestId))
-                  && existsAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId))
+                  && get(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.kind in ['purchase','give_out']
                   && get(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.status == 'pending'
                   && getAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.status == 'approved'
                   && getAfter(purchaseRequestPath(familyId, request.resource.data.relatedRequestId)).data.decidedBy == myMemberId(familyId)
                 )
               )
             )
-          );
+          ));
 
         allow update, delete: if false;
       }
 
       // -----------------------------------------------------------------------
       // Allowance Rules (/families/{familyId}/allowanceRules/{ruleId})
-      // Adults manage rules; settlement advances lastSettledPeriod atomically
+      // Assigned guardians manage rules; settlement advances lastSettledPeriod atomically
       // with matching deterministic allowance ledger entries.
       // -----------------------------------------------------------------------
       match /allowanceRules/{ruleId} {
-        allow get, list: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+        allow get, list: if moneyAccess(familyId, resource.data.childMemberId);
 
-        allow create: if isFamilyAdult(familyId)
+        allow create: if isFamilyAdult(familyId) && moneyGuardian(familyId, request.resource.data.childMemberId)
           && isValidId(ruleId)
           && !ruleId.matches('.*_.*')
           && isValidAllowanceRule(request.resource.data)
@@ -2695,14 +2627,16 @@ service cloud.firestore {
             request.time
           );
 
-        allow update: if isFamilyMember(familyId)
-          && isValidId(ruleId)
-          && isValidAllowanceRule(request.resource.data)
-          && unchangedFields(['childMemberId', 'createdBy', 'createdAt'])
+        // Settlement necessarily creates a ledger entry and must pass its
+        // account's authorization gate. Edits require separate authorization.
+        allow update: if isValidId(ruleId)
           && request.resource.data.updatedAt == request.time
           && (
             (
-              isFamilyAdult(familyId)
+              request.resource.data.lastSettledPeriod in [resource.data.lastSettledPeriod, null]
+              && isFamilyAdult(familyId) && moneyGuardian(familyId, resource.data.childMemberId)
+              && unchangedFields(['childMemberId', 'createdBy', 'createdAt'])
+              && isValidAllowanceRule(request.resource.data)
               && (
                 (
                   request.resource.data.frequency == resource.data.frequency
@@ -2720,8 +2654,7 @@ service cloud.firestore {
               )
             )
             || (
-              (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId))
-              && resource.data.active == true
+              resource.data.active == true
               && (resource.data.pausedUntil == null || resource.data.pausedUntil <= request.time)
               && (
                 (
@@ -2740,46 +2673,25 @@ service cloud.firestore {
                 request.resource.data.lastSettledPeriod,
                 request.time
               )
-              && allowanceSettlementBucketPresent(
-                familyId,
-                ruleId,
-                request.resource.data.lastSettledPeriod,
-                resource.data,
-                'spend'
-              )
-              && allowanceSettlementBucketPresent(
-                familyId,
-                ruleId,
-                request.resource.data.lastSettledPeriod,
-                resource.data,
-                'save'
-              )
-              && allowanceSettlementBucketPresent(
-                familyId,
-                ruleId,
-                request.resource.data.lastSettledPeriod,
-                resource.data,
-                'give'
-              )
+              && calcAllowanceBucketMinor(familyId,ruleId,request.resource.data.lastSettledPeriod,resource.data)
             )
           );
 
-        allow delete: if isFamilyAdult(familyId) && isValidId(ruleId);
+        allow delete: if isFamilyAdult(familyId) && moneyGuardian(familyId, resource.data.childMemberId) && isValidId(ruleId);
       }
 
       // -----------------------------------------------------------------------
       // Purchase Requests (/families/{familyId}/purchaseRequests/{requestId})
-      // Pending -> approved/declined ONCE by an adult who is not the requester,
+      // Pending -> approved/declined ONCE by the assigned guardian,
       // with matching ledger & balance deduction in the same atomic batch.
       // -----------------------------------------------------------------------
       match /purchaseRequests/{requestId} {
-        allow get, list: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+        allow get, list: if moneyAccess(familyId, resource.data.childMemberId);
 
         allow create: if isFamilyMember(familyId)
           && isValidId(requestId)
           && isValidPurchaseRequest(request.resource.data)
-          && request.resource.data.childMemberId == myMemberId(familyId)
+          && memberRole(familyId) in ['child','teen'] && request.resource.data.childMemberId == myMemberId(familyId)
           && request.resource.data.status == 'pending'
           && request.resource.data.decidedBy == null
           && request.resource.data.decisionNote == null
@@ -2788,76 +2700,19 @@ service cloud.firestore {
 
         allow update: if isFamilyMember(familyId)
           && isValidId(requestId)
-          && isValidPurchaseRequest(request.resource.data)
           && resource.data.status == 'pending'
-          && (
-            // Child cancels own pending request
-            (
-              resource.data.childMemberId == myMemberId(familyId)
-              && request.resource.data.status == 'cancelled'
-              && onlyChangedFields(['status'])
-            )
-            // Adult declines pending request (not own request)
-            || (
-              isFamilyAdult(familyId)
-              && resource.data.childMemberId != myMemberId(familyId)
-              && request.resource.data.status == 'declined'
+          && (request.resource.data.status == 'cancelled'
+            ? (resource.data.childMemberId == myMemberId(familyId) && memberRole(familyId) in ['child','teen']
+              && onlyChangedFields(['status']))
+            : (memberRole(familyId) in ['owner','adult'] && resource.data.childMemberId != myMemberId(familyId)
               && onlyChangedFields(['status', 'decidedBy', 'decisionNote', 'decidedAt'])
               && request.resource.data.decidedBy == myMemberId(familyId)
+              && isOptString(request.resource.data.decisionNote, 200)
               && request.resource.data.decidedAt == request.time
-            )
-            // Adult approves pending request (not own request) with atomic ledger + balance update
-            || (
-              isFamilyAdult(familyId)
-              && resource.data.childMemberId != myMemberId(familyId)
-              && request.resource.data.status == 'approved'
-              && onlyChangedFields(['status', 'decidedBy', 'decisionNote', 'decidedAt'])
-              && request.resource.data.decidedBy == myMemberId(familyId)
-              && request.resource.data.decidedAt == request.time
-              && existsAfter(moneyAccountPath(familyId, resource.data.childMemberId))
-              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.updatedAt == request.time
-              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.spendMinor >= 0
-              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.saveMinor >= 0
-              && getAfter(moneyAccountPath(familyId, resource.data.childMemberId)).data.giveMinor >= 0
-              && (
-                (
-                  resource.data.kind == 'purchase'
-                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId))
-                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId))
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.type == 'spend'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.bucket == 'spend'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.amountMinor == -resource.data.amountMinor
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.accountMemberId == resource.data.childMemberId
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.relatedRequestId == requestId
-                )
-                || (
-                  resource.data.kind == 'give_out'
-                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId))
-                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId))
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.type == 'given'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.bucket == 'give'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.amountMinor == -resource.data.amountMinor
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.accountMemberId == resource.data.childMemberId
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId)).data.relatedRequestId == requestId
-                )
-                || (
-                  resource.data.kind == 'bucket_move'
-                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId + '_out'))
-                  && !exists(moneyLedgerPath(familyId, 'req_' + requestId + '_in'))
-                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out'))
-                  && existsAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in'))
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.type == 'transfer_out'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.bucket == resource.data.fromBucket
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.amountMinor == -resource.data.amountMinor
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_out')).data.relatedRequestId == requestId
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.type == 'transfer_in'
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.bucket == resource.data.toBucket
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.amountMinor == resource.data.amountMinor
-                  && getAfter(moneyLedgerPath(familyId, 'req_' + requestId + '_in')).data.relatedRequestId == requestId
-                )
-              )
-            )
-          );
+              && (request.resource.data.status == 'declined'
+                ? moneyGuardian(familyId, resource.data.childMemberId)
+                : request.resource.data.status == 'approved'
+                  && approvedDebit(familyId, requestId, resource.data))));
 
         allow delete: if false;
       }
@@ -2866,13 +2721,12 @@ service cloud.firestore {
       // Savings Goals (/families/{familyId}/savingsGoals/{goalId})
       // -----------------------------------------------------------------------
       match /savingsGoals/{goalId} {
-        allow get, list: if isFamilyAdult(familyId)
-          || (isFamilyMember(familyId) && resource.data.childMemberId == myMemberId(familyId));
+        allow get, list: if moneyAccess(familyId, resource.data.childMemberId);
 
         allow create: if isFamilyMember(familyId)
           && isValidId(goalId)
           && isValidSavingsGoal(request.resource.data)
-          && (isFamilyAdult(familyId) || request.resource.data.childMemberId == myMemberId(familyId))
+          && moneyAccess(familyId, request.resource.data.childMemberId)
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
 
@@ -2880,12 +2734,12 @@ service cloud.firestore {
           && isValidId(goalId)
           && isValidSavingsGoal(request.resource.data)
           && unchangedFields(['childMemberId', 'createdAt'])
-          && (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId))
+          && moneyAccess(familyId, resource.data.childMemberId)
           && request.resource.data.updatedAt == request.time;
 
         allow delete: if isFamilyMember(familyId)
           && isValidId(goalId)
-          && (isFamilyAdult(familyId) || resource.data.childMemberId == myMemberId(familyId));
+          && moneyAccess(familyId, resource.data.childMemberId);
       }
 
       // -----------------------------------------------------------------------

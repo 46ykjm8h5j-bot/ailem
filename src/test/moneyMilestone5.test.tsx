@@ -51,10 +51,88 @@ if (typeof document !== "undefined" && !("fonts" in document)) {
 
 describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules & i18n", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
+  it.each(["owner", "adult"])(
+    "rejects unassigned %s before a financial transaction or family-wide query",
+    async (role) => {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          calls.push(url);
+          if (url.includes("accounts:lookup"))
+            return Response.json({ users: [{ localId: "u-adult", emailVerified: true }] });
+          if (url.includes("memberByUid/u-adult"))
+            return Response.json({
+              name: "projects/p/databases/d/documents/families/fam1/memberByUid/u-adult",
+              fields: {
+                role: { stringValue: role },
+                status: { stringValue: "active" },
+                member_id: { stringValue: "m-adult" },
+              },
+            });
+          return new Response("not found", { status: 404 });
+        }),
+      );
+      async function post(action: string, body: Record<string, unknown>) {
+        const path = "/api/money/" + action;
+        return handleMoneyRequest(
+          new Request("http://localhost" + path, {
+            method: "POST",
+            headers: { authorization: "Bearer tok", "content-type": "application/json" },
+            body: JSON.stringify({ familyId: "fam1", ...body }),
+          }),
+          path,
+        );
+      }
+      expect((await post("settle-allowances", {})).status).toBe(400);
+      expect((await post("settle-allowances", { childMemberId: "m-child1" })).status).toBe(403);
+      expect(
+        (
+          await post("add-entry", {
+            childMemberId: "m-child1",
+            amountMinor: 1,
+            type: "bonus",
+            bucket: "spend",
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        calls.some((url) => url.includes(":beginTransaction") || url.includes(":runQuery")),
+      ).toBe(false);
+    },
+  );
+  it("keeps demo controls and purchase prefills out of authenticated finance", () => {
+    for (const screen of ["AdultMoneyScreen", "ChildMoneyScreen"]) {
+      const source = readFileSync(
+        resolve(process.cwd(), "src/features/money/" + screen + ".tsx"),
+        "utf8",
+      );
+      expect(source).not.toMatch(/sampleData|financeLargeMinor|fin\.large|initialAmount/);
+      expect(source).toContain("requiresAmountConfirmation");
+    }
+  });
+  it("reconciles unordered ledger sums exactly and rejects account overflow", () => {
+    const large = 9_000_000_000_000_000;
+    const account = { spendMinor: large, saveMinor: 0, giveMinor: 0 };
+    expect(() =>
+      applyLedgerDeltas(account, [{ bucket: "spend", amountMinor: 1, type: "gift" }], "adult"),
+    ).toThrow("invalid_amount");
+    expect(
+      verifyAccountMatchesLedger(
+        { ...account, spendMinor: large - 1 },
+        [large, large - 1, -large].map((amountMinor) => ({
+          bucket: "spend" as const,
+          amountMinor,
+        })),
+      ).ok,
+    ).toBe(true);
+  });
   // Test 1: Adult adds money -> balance and ledger update together
   it("1. adult add_money_entry updates balance & ledger atomically and writes auditLog", async () => {
     const writesCaptured: unknown[] = [];
@@ -67,6 +145,14 @@ describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules
             JSON.stringify({ users: [{ localId: "u-adult", emailVerified: true }] }),
           );
         }
+        if (url.includes("/guardians/m-adult_m-child1"))
+          return Response.json({
+            name: "projects/p/databases/d/documents/families/fam1/guardians/m-adult_m-child1",
+            fields: {
+              guardian_member_id: { stringValue: "m-adult" },
+              child_member_id: { stringValue: "m-child1" },
+            },
+          });
         if (url.includes("memberByUid/u-adult")) {
           return new Response(
             JSON.stringify({
@@ -147,6 +233,14 @@ describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules
             JSON.stringify({ users: [{ localId: "u-adult", emailVerified: true }] }),
           );
         }
+        if (url.includes("/guardians/m-adult_m-child1"))
+          return Response.json({
+            name: "projects/p/databases/d/documents/families/fam1/guardians/m-adult_m-child1",
+            fields: {
+              guardian_member_id: { stringValue: "m-adult" },
+              child_member_id: { stringValue: "m-child1" },
+            },
+          });
         if (url.includes("memberByUid/u-adult")) {
           return new Response(
             JSON.stringify({
@@ -344,6 +438,8 @@ describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules
   });
 
   it("5b. concurrent settle_allowances calls skip already-paid periods cleanly on tx_conflict", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T10:00:00Z"));
     const committedEntries = new Set<string>();
     let lastSettled: string | null = "2026-W49";
 
@@ -847,6 +943,14 @@ describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules
             JSON.stringify({ users: [{ localId: "u-adult", emailVerified: true }] }),
           );
         }
+        if (url.includes("/guardians/m-adult_m-child1"))
+          return Response.json({
+            name: "projects/p/databases/d/documents/families/fam1/guardians/m-adult_m-child1",
+            fields: {
+              guardian_member_id: { stringValue: "m-adult" },
+              child_member_id: { stringValue: "m-child1" },
+            },
+          });
         if (url.includes("memberByUid/u-adult")) {
           return new Response(
             JSON.stringify({
@@ -937,7 +1041,7 @@ describe("Milestone 5: Children's My Money — Logic, Server Transactions, Rules
       new Request("http://localhost:3000/api/money/settle-allowances", {
         method: "POST",
         headers: { authorization: "Bearer tok", "content-type": "application/json" },
-        body: JSON.stringify({ familyId: "fam1" }),
+        body: JSON.stringify({ familyId: "fam1", childMemberId: "m-child1" }),
       }),
       "/api/money/settle-allowances",
     );

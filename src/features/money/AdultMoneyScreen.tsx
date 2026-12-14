@@ -19,7 +19,6 @@ import { initials } from "@/features/account/rules";
 import { useT } from "@/i18n";
 import { localizedDate } from "@/lib/calendar";
 import { minorToInput, parseMinorInput, requiresAmountConfirmation } from "@/lib/finance";
-import { financeLargeMinor } from "@/lib/sampleData";
 import { cn } from "@/lib/utils";
 import {
   addMoneyEntry,
@@ -98,7 +97,13 @@ export function AdultPendingRequestsBanner({
   );
 }
 
-export function AdultMoneyScreen({ account }: { account: AccountData }) {
+export function AdultMoneyScreen({
+  account,
+  childIds,
+}: {
+  account: AccountData;
+  childIds: string[];
+}) {
   const { t, lang } = useT();
   const online = useOnlineStatus();
   const familyId = account.family?.id ?? "";
@@ -106,11 +111,8 @@ export function AdultMoneyScreen({ account }: { account: AccountData }) {
   const isOwner = account.membership?.role === "owner";
 
   const kids = useMemo(
-    () =>
-      account.members.filter(
-        (m) => m.status === "active" && (m.role === "child" || m.role === "teen"),
-      ),
-    [account.members],
+    () => account.members.filter((m) => childIds.includes(m.id)),
+    [account.members, childIds],
   );
 
   const memberNames = useMemo(() => {
@@ -119,9 +121,8 @@ export function AdultMoneyScreen({ account }: { account: AccountData }) {
     return map;
   }, [account.members]);
 
-  const data = useAdultFamilyMoneyData(familyId, Boolean(familyId));
+  const data = useAdultFamilyMoneyData(familyId, childIds);
   const [selectedChildId, setSelectedChildId] = useState<string>(() => kids[0]?.id ?? "");
-  const [large, setLarge] = useState(false);
   const [subSheet, setSubSheet] = useState<AdultSubSheet>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pull, setPull] = useState(0);
@@ -204,13 +205,10 @@ export function AdultMoneyScreen({ account }: { account: AccountData }) {
         </p>
       )}
 
-      <div className="mb-5 flex items-center justify-between gap-3 border-y border-hairline py-2.5">
-        <span className="text-xs font-semibold text-ink">{t("fin.large")}</span>
-        <FinanceSwitch checked={large} onChange={setLarge} label={t("fin.large")} />
-      </div>
-
       {data.loading ? (
         <MoneySkeleton />
+      ) : data.error ? (
+        <p role="alert">{t("m5.err.generic")}</p>
       ) : (
         <div className="space-y-7">
           {/* 1. Pending Requests First */}
@@ -269,7 +267,11 @@ export function AdultMoneyScreen({ account }: { account: AccountData }) {
           {/* 2. Child Picker */}
           {kids.length === 0 ? (
             <section className="rounded-3xl bg-surface p-5 text-sm text-muted-foreground">
-              {t("m5.noKidsYet")}
+              {account.members.some(
+                (m) => m.status === "active" && (m.role === "child" || m.role === "teen"),
+              )
+                ? t("m5.err.forbidden")
+                : t("m5.noKidsYet")}
             </section>
           ) : (
             <>
@@ -304,7 +306,7 @@ export function AdultMoneyScreen({ account }: { account: AccountData }) {
               <section className="rounded-[28px] bg-card p-5 shadow-soft">
                 <p className="text-xs font-semibold text-muted-foreground">{t("money.balance")}</p>
                 <MoneyAmount
-                  amount={large ? financeLargeMinor : totalAccountMinor(childAccount)}
+                  amount={totalAccountMinor(childAccount)}
                   size="hero"
                   marker="adult-child-hero"
                   className="mt-2 text-ink"
@@ -327,7 +329,7 @@ export function AdultMoneyScreen({ account }: { account: AccountData }) {
                         </p>
                         <div className="mt-2 min-w-0">
                           <MoneyAmount
-                            amount={large ? financeLargeMinor : val}
+                            amount={val}
                             size="row"
                             className="font-extrabold text-ink"
                           />
@@ -530,7 +532,7 @@ export function AdultMoneyScreen({ account }: { account: AccountData }) {
                                     )}
                                   </div>
                                   <MoneyAmount
-                                    amount={large ? financeLargeMinor : entry.amountMinor}
+                                    amount={entry.amountMinor}
                                     size="row"
                                     className={cn(
                                       "shrink-0 font-bold",

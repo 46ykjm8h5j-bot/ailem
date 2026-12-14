@@ -4,6 +4,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
+  getDocsFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -109,7 +111,7 @@ export function decidePurchaseRequest(params: {
   );
 }
 
-export function settleAllowances(params: { familyId: string; childMemberId?: string }) {
+export function settleAllowances(params: { familyId: string; childMemberId: string }) {
   return postMoneyApi<SettleAllowancesResult>("/api/money/settle-allowances", params);
 }
 
@@ -467,25 +469,35 @@ export function useOnlineStatus(): boolean {
   return online;
 }
 
-export function usePendingMoneyRequestsCount(familyId: string, enabled: boolean): number {
-  const [count, setCount] = useState(0);
+export function usePendingMoneyRequestsCount(familyId: string, childIds: string[]): number {
+  const scope = JSON.stringify([familyId, childIds]);
+  const [badge, setBadge] = useState({ scope, count: 0 });
   useEffect(() => {
-    if (!enabled || !familyId) {
-      setCount(0);
-      return;
-    }
-    const q = query(
-      collection(db, "families", familyId, "purchaseRequests"),
-      where("status", "==", "pending"),
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => setCount(snap.size),
-      () => setCount(0),
-    );
-    return () => unsub();
-  }, [familyId, enabled]);
-  return count;
+    if (!familyId || !childIds.length) return;
+    const counts = new Map<string, number>();
+    const stops = childIds.map((id) => {
+      function update(count: number) {
+        counts.set(id, count);
+        setBadge({ scope, count: [...counts.values()].reduce((a, b) => a + b, 0) });
+      }
+      return onSnapshot(
+        query(
+          collection(db, "families", familyId, "purchaseRequests"),
+          where("childMemberId", "==", id),
+        ),
+        { includeMetadataChanges: true },
+        (snap) =>
+          update(
+            snap.metadata.fromCache
+              ? 0
+              : snap.docs.filter((d) => d.get("status") === "pending").length,
+          ),
+        () => update(0),
+      );
+    });
+    return () => stops.forEach((stop) => stop());
+  }, [scope, familyId, childIds]);
+  return badge.scope === scope ? badge.count : 0;
 }
 
 export interface ChildMoneySnapshot {
@@ -519,7 +531,6 @@ export function useChildMoneyData(
     async (opts?: { settle?: boolean; silent?: boolean }) => {
       if (!enabled || !familyId || !childMemberId) return;
       if (!opts?.silent) setRefreshing(true);
-      setError(null);
       try {
         if (opts?.settle && navigator.onLine) {
           await settleAllowances({ familyId, childMemberId }).catch(() => {});
@@ -575,6 +586,7 @@ export function useChildMoneyData(
             .map((d) => decodeSavingsGoal(d.id, d.data() as Record<string, unknown>))
             .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)),
         );
+        setError(null);
       } catch {
         setError("load_failed");
       } finally {
@@ -613,7 +625,8 @@ export interface FamilyMoneySnapshot {
   refresh: () => Promise<void>;
 }
 
-export function useAdultFamilyMoneyData(familyId: string, enabled: boolean): FamilyMoneySnapshot {
+export function useAdultFamilyMoneyData(familyId: string, childIds: string[]): FamilyMoneySnapshot {
+  const enabled = Boolean(familyId);
   const [accounts, setAccounts] = useState<Record<string, MoneyAccount>>({});
   const [ledgerByChild, setLedgerByChild] = useState<Record<string, MoneyLedgerEntry[]>>({});
   const [rulesByChild, setRulesByChild] = useState<Record<string, AllowanceRule[]>>({});
@@ -628,21 +641,38 @@ export function useAdultFamilyMoneyData(familyId: string, enabled: boolean): Fam
     async (opts?: { settle?: boolean; silent?: boolean }) => {
       if (!enabled || !familyId) return;
       if (!opts?.silent) setRefreshing(true);
-      setError(null);
       try {
         if (opts?.settle && navigator.onLine) {
-          await settleAllowances({ familyId }).catch(() => {});
+          await Promise.all(
+            childIds.map((childMemberId) =>
+              settleAllowances({ familyId, childMemberId }).catch(() => {}),
+            ),
+          );
         }
-        const [accSnap, ledSnap, ruleSnap, reqSnap, goalSnap] = await Promise.all([
-          getDocs(collection(db, "families", familyId, "moneyAccounts")),
-          getDocs(collection(db, "families", familyId, "moneyLedger")),
-          getDocs(collection(db, "families", familyId, "allowanceRules")),
-          getDocs(collection(db, "families", familyId, "purchaseRequests")),
-          getDocs(collection(db, "families", familyId, "savingsGoals")),
+        const scoped = async (name: string, field = "childMemberId") => {
+          const results = await Promise.all(
+            childIds.map((id) =>
+              getDocsFromServer(
+                query(collection(db, "families", familyId, name), where(field, "==", id)),
+              ),
+            ),
+          );
+          return { docs: results.flatMap((s) => s.docs) };
+        };
+        const [accounts, ledSnap, ruleSnap, reqSnap, goalSnap] = await Promise.all([
+          Promise.all(
+            childIds.map((id) =>
+              getDocFromServer(doc(db, "families", familyId, "moneyAccounts", id)),
+            ),
+          ),
+          scoped("moneyLedger", "accountMemberId"),
+          scoped("allowanceRules"),
+          scoped("purchaseRequests"),
+          scoped("savingsGoals"),
         ]);
-
         const nextAcc: Record<string, MoneyAccount> = {};
-        for (const d of accSnap.docs) {
+        for (const d of accounts) {
+          if (!d.exists()) continue;
           nextAcc[d.id] = decodeAccount(d.id, d.data() as Record<string, unknown>);
         }
 
@@ -680,6 +710,7 @@ export function useAdultFamilyMoneyData(familyId: string, enabled: boolean): Fam
         setRulesByChild(nextRules);
         setAllRequests(nextReqs);
         setGoalsByChild(nextGoals);
+        setError(null);
       } catch {
         setError("load_failed");
       } finally {
@@ -687,7 +718,7 @@ export function useAdultFamilyMoneyData(familyId: string, enabled: boolean): Fam
         setRefreshing(false);
       }
     },
-    [enabled, familyId],
+    [enabled, familyId, childIds],
   );
 
   useEffect(() => {

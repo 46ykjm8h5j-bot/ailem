@@ -14,13 +14,12 @@ import {
   Trash2,
   Wallet,
 } from "lucide-react";
-import { FinanceSwitch } from "@/components/ailem/FinanceUI";
+
 import { MoneyAmount } from "@/components/ailem/MoneyAmount";
 import { Button } from "@/components/ailem/primitives";
 import { useT } from "@/i18n";
 import { localizedDate } from "@/lib/calendar";
 import { minorToInput, parseMinorInput, requiresAmountConfirmation } from "@/lib/finance";
-import { financeLargeMinor } from "@/lib/sampleData";
 import { cn } from "@/lib/utils";
 import {
   cancelPurchaseRequestClient,
@@ -132,7 +131,6 @@ export function ChildMoneyScreen({
   const { t, lang } = useT();
   const online = useOnlineStatus();
   const data = useChildMoneyData(familyId, childMemberId, Boolean(familyId && childMemberId));
-  const [large, setLarge] = useState(false);
   const [subSheet, setSubSheet] = useState<ChildSubSheet>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -222,25 +220,25 @@ export function ChildMoneyScreen({
         )}
 
         <div className="mb-4 flex items-center justify-between gap-3 border-y border-hairline py-2.5">
-          <span className="text-xs font-semibold text-ink">{t("fin.large")}</span>
           <div className="flex items-center gap-2">
             <PullToRefreshHeader
               refreshing={data.refreshing}
               onRefresh={() => void data.refresh()}
             />
-            <FinanceSwitch checked={large} onChange={setLarge} label={t("fin.large")} />
           </div>
         </div>
 
         {data.loading ? (
           <MoneySkeleton />
+        ) : data.error ? (
+          <p role="alert">{t("m5.err.generic")}</p>
         ) : (
           <div className="space-y-7 pb-6">
             {/* Total + 3 Buckets */}
             <section>
               <p className="text-xs font-semibold text-muted-foreground">{t("money.balance")}</p>
               <MoneyAmount
-                amount={large ? financeLargeMinor : total}
+                amount={total}
                 size="hero"
                 marker="child-hero"
                 className="mt-2 text-ink"
@@ -262,11 +260,7 @@ export function ChildMoneyScreen({
                         <span className="truncate">{t(meta.labelKey)}</span>
                       </p>
                       <div className="mt-2 min-w-0">
-                        <MoneyAmount
-                          amount={large ? financeLargeMinor : val}
-                          size="row"
-                          className="font-extrabold text-ink"
-                        />
+                        <MoneyAmount amount={val} size="row" className="font-extrabold text-ink" />
                       </div>
                     </div>
                   );
@@ -521,7 +515,7 @@ export function ChildMoneyScreen({
                             </div>
                             <div className="shrink-0 text-right">
                               <MoneyAmount
-                                amount={large ? financeLargeMinor : entry.amountMinor}
+                                amount={entry.amountMinor}
                                 size="row"
                                 className={cn(
                                   "font-bold",
@@ -571,7 +565,6 @@ export function ChildMoneyScreen({
           familyId={familyId}
           childMemberId={childMemberId}
           spendMinor={data.account.spendMinor}
-          initialAmount={large ? financeLargeMinor : null}
           onClose={() => setSubSheet(null)}
           onDone={async () => {
             setSubSheet(null);
@@ -630,22 +623,18 @@ function RequestToBuySheet({
   familyId,
   childMemberId,
   spendMinor,
-  initialAmount,
   onClose,
   onDone,
 }: {
   familyId: string;
   childMemberId: string;
   spendMinor: number;
-  initialAmount: bigint | null;
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
   const { t, lang } = useT();
   const [title, setTitle] = useState("");
-  const [amountInput, setAmountInput] = useState(() =>
-    initialAmount ? minorToInput(initialAmount, lang) : "",
-  );
+  const [amountInput, setAmountInput] = useState("");
   const [note, setNote] = useState("");
   const [largeConfirmed, setLargeConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
