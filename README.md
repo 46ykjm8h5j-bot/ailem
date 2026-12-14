@@ -1,3 +1,9 @@
+# AILEM development
+
+Use [the Firebase technical baseline](docs/TECHNICAL_BASELINE.md) and [development rules](AGENTS.md). Start with `bun install --frozen-lockfile`.
+
+> **Historical material below.** Lovable, Supabase, migration, test and publishing instructions belong to the earlier architecture. Do not run them. See the [current baseline](docs/TECHNICAL_BASELINE.md).
+
 # AILEM
 
 Build an app that

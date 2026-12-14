@@ -16,6 +16,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "vitest run",
+    "test:security": "firebase emulators:exec --only firestore --project demo-ailem-baseline \"node scripts/test-security.mjs\"",
     "test:watch": "vitest"
   },
   "overrides": {
