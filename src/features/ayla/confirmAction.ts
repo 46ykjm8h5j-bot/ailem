@@ -2,6 +2,9 @@ import {
   collection,
   doc,
   getDocs,
+  getDocsFromServer,
+  startAfter,
+  type QueryDocumentSnapshot,
   limit,
   orderBy,
   query,
@@ -23,6 +26,7 @@ import type {
   AylaProposal,
   AylaProposalStatus,
 } from "@/integrations/firebase/types";
+import { AYLA_REPLY_MAX } from "./config";
 import { organizerAction, readOrganizer } from "@/features/organizer/functions";
 
 function parseProposal(raw: unknown): AylaProposal | null {
@@ -53,40 +57,38 @@ function mapAylaMessage(id: string, d: DocumentData): AylaMessageRow {
 }
 
 export async function fetchAylaMessages(userId: string): Promise<AylaMessageRow[]> {
-  const path = `profiles/${userId}/aylaMessages`;
-  let snap;
-  try {
-    snap = await getDocs(
+  const messages = collection(db, "profiles", userId, "aylaMessages");
+  const result: AylaMessageRow[] = [];
+  let cursor: QueryDocumentSnapshot | undefined;
+  for (;;) {
+    const page = await getDocs(
       query(
-        collection(db, "profiles", userId, "aylaMessages"),
-        orderBy("created_at", "asc"),
+        messages,
+        orderBy("created_at", "desc"),
+        ...(cursor ? [startAfter(cursor)] : []),
         limit(100),
       ),
     );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+    for (const row of page.docs) result.push(mapAylaMessage(row.id, row.data()));
+    if (page.size < 100) return result.reverse();
+    cursor = page.docs.at(-1);
   }
-  return snap.docs.map((d) => mapAylaMessage(d.id, d.data()));
 }
 
 export async function saveAylaMessage(
   userId: string,
   msg: Omit<AylaMessageRow, "created_at" | "user_id">,
 ): Promise<void> {
-  const path = `profiles/${userId}/aylaMessages/${msg.id}`;
-  try {
-    await setDoc(doc(db, "profiles", userId, "aylaMessages", msg.id), {
-      id: msg.id,
-      user_id: userId,
-      role: msg.role,
-      text: msg.text.slice(0, 12000),
-      proposal: msg.proposal,
-      safety_notice: msg.safety_notice,
-      created_at: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  if (msg.text.length > AYLA_REPLY_MAX) throw new Error("history_message_too_long");
+  await setDoc(doc(db, "profiles", userId, "aylaMessages", msg.id), {
+    id: msg.id,
+    user_id: userId,
+    role: msg.role,
+    text: msg.text,
+    proposal: msg.proposal,
+    safety_notice: msg.safety_notice,
+    created_at: serverTimestamp(),
+  });
 }
 
 export async function setAylaProposalStatus(
@@ -96,35 +98,20 @@ export async function setAylaProposalStatus(
   status: AylaProposalStatus,
 ): Promise<AylaProposal> {
   const updated: AylaProposal = { ...proposal, status };
-  const path = `profiles/${userId}/aylaMessages/${messageId}`;
-  try {
-    await updateDoc(doc(db, "profiles", userId, "aylaMessages", messageId), {
-      proposal: updated,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await updateDoc(doc(db, "profiles", userId, "aylaMessages", messageId), { proposal: updated });
   return updated;
 }
 
 export async function clearAylaHistory(userId: string): Promise<void> {
-  const path = `profiles/${userId}/aylaMessages`;
-  let snap;
-  try {
-    snap = await getDocs(query(collection(db, "profiles", userId, "aylaMessages"), limit(400)));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-  if (snap.empty) return;
-
-  const batch = writeBatch(db);
-  for (const docSnap of snap.docs) {
-    batch.delete(docSnap.ref);
-  }
-  try {
+  const messages = collection(db, "profiles", userId, "aylaMessages");
+  // Drain the first remaining page each time. A retry starts with the first
+  // uncommitted page, and an offline cache can never signal completion.
+  for (;;) {
+    const page = await getDocsFromServer(query(messages, limit(200)));
+    if (page.empty) return;
+    const batch = writeBatch(db);
+    for (const row of page.docs) batch.delete(row.ref);
     await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

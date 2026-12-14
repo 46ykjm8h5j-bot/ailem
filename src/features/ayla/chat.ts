@@ -1,3 +1,4 @@
+import { AYLA_MAX_HISTORY_TURNS } from "./config";
 import { auth } from "@/integrations/firebase/firebase";
 import type { AylaProposal, Lang } from "@/integrations/firebase/types";
 
@@ -13,11 +14,11 @@ export type AylaClientErrorCode =
 export async function fetchAylaYouthEnabled(): Promise<boolean> {
   try {
     const res = await fetch("/api/ayla/config", { method: "GET" });
-    if (!res.ok) return true;
+    if (!res.ok) return false;
     const json = (await res.json()) as { youthEnabled?: unknown };
-    return typeof json.youthEnabled === "boolean" ? json.youthEnabled : true;
+    return json.youthEnabled === true;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -60,7 +61,7 @@ export async function sendAylaChatTurn(params: {
       body: JSON.stringify({
         message: params.message,
         language: params.language,
-        history: params.history.slice(-6),
+        history: params.history.slice(-AYLA_MAX_HISTORY_TURNS),
       }),
       ...(params.signal ? { signal: params.signal } : {}),
     });

@@ -32,6 +32,7 @@ import {
 } from "@/features/location/PingUI";
 import { useFamilyPings } from "@/features/location/useFamilyPings";
 import { RealAiScreen } from "@/features/ayla/RealAiScreen";
+import { AylaBoundary } from "@/features/ayla/AylaBoundary";
 import { fetchAylaYouthEnabled } from "@/features/ayla/chat";
 import { AdultMoneyScreen } from "@/features/money/AdultMoneyScreen";
 import { ChildMoneyScreen } from "@/features/money/ChildMoneyScreen";
@@ -95,7 +96,7 @@ export function AccountApp() {
     enabled: Boolean(account.family && account.profile && youth),
     staleTime: 60_000,
   });
-  const canUseAi = !youth || (aylaConfigQuery.data ?? true);
+  const canUseAi = !youth || (aylaConfigQuery.data ?? false);
   useEffect(() => {
     if (!canUseAi && tab === "ai") setTab("home");
   }, [canUseAi, tab]);
@@ -391,13 +392,19 @@ export function AccountApp() {
           <div hidden={tab !== "calendar"}>{calendarMounted && <Calendar account={account} />}</div>
           <div hidden={tab !== "ai"} className="h-full">
             {aiMounted && (
-              <RealAiScreen
-                account={account}
-                active={tab === "ai"}
-                initialPrompt={aiPromptRequest?.text ?? null}
-                initialPromptNonce={aiPromptRequest?.nonce ?? 0}
-                youthAvailable={canUseAi}
-              />
+              <AylaBoundary
+                key={account.profile.id}
+                message={t("ayla.error.server")}
+                retry={t("ai.retry")}
+              >
+                <RealAiScreen
+                  account={account}
+                  active={tab === "ai"}
+                  initialPrompt={aiPromptRequest?.text ?? null}
+                  initialPromptNonce={aiPromptRequest?.nonce ?? 0}
+                  youthAvailable={canUseAi}
+                />
+              </AylaBoundary>
             )}
           </div>
           <div hidden={tab !== "finance"}>

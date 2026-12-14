@@ -31,7 +31,7 @@ import type {
   EventRow,
   ItemRow,
   ListRow,
-  MemberRole,
+  FamilyRole as MemberRole,
   TaskRow,
 } from "@/integrations/firebase/types";
 
@@ -615,6 +615,7 @@ describe("Stage A — A3: Context compaction & zero-PII token logging", () => {
         family_id: "fam-1",
         name: "Weekly",
         kind: "weekly",
+        archived_at: null,
         created_by: "adult-uid",
         created_at: "2026-12-01T00:00:00Z",
         updated_at: "2026-12-01T00:00:00Z",
@@ -624,6 +625,7 @@ describe("Stage A — A3: Context compaction & zero-PII token logging", () => {
         family_id: "fam-1",
         name: "Pharmacy",
         kind: "custom",
+        archived_at: null,
         created_by: "adult-uid",
         created_at: "2026-12-01T00:00:00Z",
         updated_at: "2026-12-01T00:00:00Z",
@@ -638,7 +640,9 @@ describe("Stage A — A3: Context compaction & zero-PII token logging", () => {
       quantity: idx % 2 === 0 ? "2 pcs" : "",
       note: idx % 5 === 0 ? longNotes : "",
       category: idx % 3 === 0 ? "produce" : "",
-      checked: false,
+      is_checked: false,
+      assigned_member_id: null,
+      sort_order: idx,
       checked_by_member_id: null,
       checked_at: null,
       created_by: "adult-uid",
@@ -740,7 +744,7 @@ describe("Stage A — A3: Context compaction & zero-PII token logging", () => {
     }
   });
 
-  it("logs ONE JSON line per Gemini call with ONLY model, role, and token counts (zero PII)", async () => {
+  it("logs ONE JSON line per Gemini call with ONLY model, role, token counts and cost estimate (zero PII)", async () => {
     const usageLine = formatAylaUsageLog({
       model: "gemini-2.5-flash",
       role: "adult",
@@ -757,6 +761,7 @@ describe("Stage A — A3: Context compaction & zero-PII token logging", () => {
       prompt_tokens: 1200,
       candidates_tokens: 140,
       thinking_tokens: 64,
+      estimated_usd: null,
     });
 
     const loggedLines: string[] = [];
@@ -808,6 +813,7 @@ describe("Stage A — A3: Context compaction & zero-PII token logging", () => {
     const parsed = JSON.parse(loggedLines[0]!) as Record<string, unknown>;
     expect(Object.keys(parsed).sort()).toEqual([
       "candidates_tokens",
+      "estimated_usd",
       "event",
       "model",
       "prompt_tokens",
@@ -821,6 +827,7 @@ describe("Stage A — A3: Context compaction & zero-PII token logging", () => {
       prompt_tokens: 950,
       candidates_tokens: 42,
       thinking_tokens: 18,
+      estimated_usd: null,
     });
     expect(loggedLines[0]).not.toContain("Secret user question");
     expect(loggedLines[0]).not.toContain("Confidential");
@@ -839,11 +846,11 @@ describe("Stage A — A4: AYLA_YOUTH_ENABLED toggle (server + client)", () => {
     window.localStorage.setItem(LANGUAGE_STORAGE_KEY, "en");
   });
 
-  it("parses AYLA_YOUTH_ENABLED defaulting to true and disabling on 'false' or '0'", () => {
+  it("parses AYLA_YOUTH_ENABLED defaulting to false and disabling on 'false' or '0'", () => {
     const prev = process.env["AYLA_YOUTH_ENABLED"];
     try {
       delete process.env["AYLA_YOUTH_ENABLED"];
-      expect(isAylaYouthEnabled()).toBe(true);
+      expect(isAylaYouthEnabled()).toBe(false);
       process.env["AYLA_YOUTH_ENABLED"] = "true";
       expect(isAylaYouthEnabled()).toBe(true);
       process.env["AYLA_YOUTH_ENABLED"] = "false";
@@ -935,7 +942,7 @@ describe("Stage A — A4: AYLA_YOUTH_ENABLED toggle (server + client)", () => {
     expect(adultRes.status).toBe(200);
     await adultRes.text();
 
-    // Child succeeds when enabled (default)
+    // Child succeeds only with an explicit test override
     const childEnabledHandler = createAylaChatHandler({
       getApiKey: () => "test-key",
       isYouthEnabled: () => true,

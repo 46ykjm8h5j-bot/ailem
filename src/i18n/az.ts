@@ -872,8 +872,10 @@ export const az: Dict = {
   "ayla.clearHistoryConfirm": "Ayla söhbət tarixçənizdəki bütün mesajlar silinsin?",
   "ayla.cleared": "Söhbət tarixçəniz təmizləndi.",
   "ayla.error.offline": "İnternet bağlantısı yoxdur. Bağlanıb yenidən cəhd edin.",
-  "ayla.error.rateLimit":
-    "Bu gün üçün gündəlik limit doldu. Zəhmət olmasa sabah yenidən cəhd edin.",
+  "ayla.error.rateLimit": "Gündəlik və ya aylıq istifadə limiti dolub. Sonra yenidən cəhd edin.",
+  "ayla.history.unsaved": "Bəzi mesajlar yalnız bu ekrandadır. Çıxdıqda itə bilər.",
+  "ayla.history.clearFailed": "Tarixçə tam silinməyib. Yenidən cəhd edin.",
+  "ayla.error.length": "Mesajınızı 2 000 simvola qədər qısaldın.",
   "ayla.error.empty": "Ayla tam cavab göndərə bilmədi. Yenidən cəhd edin.",
   "ayla.error.server": "Ayla hazırda cavab verə bilmədi. Yenidən cəhd edin.",
   "ayla.error.forbidden": "Ayla ilə söhbət etmək üçün əvvəlcə bir ailəyə qoşulun.",

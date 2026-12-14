@@ -871,7 +871,11 @@ export const tr: Dict = {
   "ayla.clearHistoryConfirm": "Ayla sohbet geçmişinizdeki tüm mesajlar silinsin mi?",
   "ayla.cleared": "Sohbet geçmişiniz temizlendi.",
   "ayla.error.offline": "Çevrimdışısınız. Bağlanıp yeniden deneyin.",
-  "ayla.error.rateLimit": "Bugünkü günlük sınır doldu. Lütfen yarın yeniden deneyin.",
+  "ayla.error.rateLimit":
+    "Günlük veya aylık kullanım sınırına ulaşıldı. Daha sonra tekrar deneyin.",
+  "ayla.history.unsaved": "Bazı mesajlar yalnızca bu ekranda. Ayrıldığınızda kaybolabilir.",
+  "ayla.history.clearFailed": "Geçmiş tamamen silinmedi. Yeniden deneyin.",
+  "ayla.error.length": "Mesajınızı 2.000 karaktere kısaltın.",
   "ayla.error.empty": "Ayla tam bir yanıt gönderemedi. Lütfen yeniden deneyin.",
   "ayla.error.server": "Ayla şu anda yanıt veremedi. Lütfen yeniden deneyin.",
   "ayla.error.forbidden": "Ayla ile sohbet etmek için önce bir aileye katılın.",

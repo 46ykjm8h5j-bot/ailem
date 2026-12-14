@@ -434,58 +434,120 @@ function toItemRow(id: string, d: Record<string, unknown>): ItemRow {
   };
 }
 
+function cap(key: string, maximum: number) {
+  const raw = process.env[key]?.trim();
+  if (raw === undefined) return maximum;
+  if (!/^\d+$/.test(raw) || Number(raw) > maximum) throw Error("invalid_quota");
+  return Number(raw);
+}
+
+function usageCount(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw Error("invalid_quota");
+  return value;
+}
+
 export async function verifyAndConsumeAylaRateLimit(params: {
   familyId: string;
   uid: string;
   date: string;
   idToken: string;
-  userDailyLimit?: number;
-  familyDailyLimit?: number;
 }): Promise<{ userCount: number; familyCount: number }> {
-  const userCap = params.userDailyLimit ?? AYLA_USER_DAILY_LIMIT;
-  const familyCap = params.familyDailyLimit ?? AYLA_FAMILY_DAILY_LIMIT;
-  const usageId = `${params.uid}_${params.date}`;
-
-  const [myUsageDoc, familyUsageDocs] = await Promise.all([
-    firestoreGetDoc(`families/${params.familyId}/aylaUsage/${usageId}`, params.idToken),
-    firestoreRunQuery(`families/${params.familyId}`, "aylaUsage", params.idToken, {
-      where: {
-        fieldFilter: {
-          field: { fieldPath: "date" },
-          op: "EQUAL",
-          value: { stringValue: params.date },
+  const { familyId, uid, idToken, date } = params;
+  const month = date.slice(0, 7);
+  const userCap = cap("AYLA_USER_DAILY_LIMIT", AYLA_USER_DAILY_LIMIT);
+  const familyCap = cap("AYLA_FAMILY_DAILY_LIMIT", AYLA_FAMILY_DAILY_LIMIT);
+  const userMonthCap = cap("AYLA_USER_MONTHLY_LIMIT", 31 * AYLA_USER_DAILY_LIMIT);
+  const familyMonthCap = cap("AYLA_FAMILY_MONTHLY_LIMIT", 31 * AYLA_FAMILY_DAILY_LIMIT);
+  if (![userCap, familyCap, userMonthCap, familyMonthCap].every(Boolean)) throw Error("rate_limit");
+  const parent = "families/" + familyId;
+  const path = parent + "/aylaUsage/";
+  const userDay = uid + "_" + date;
+  for (let attempt = 0; attempt < 7; attempt++) {
+    // Read shared versions FIRST. Every success changes both versions, even
+    // when two callers have different user IDs. Never retry an unknown commit.
+    const counters = await Promise.all(
+      [month, date].map(async (period) => {
+        const row = await firestoreGetDoc(path + period, idToken);
+        if (row && !row.updateTime) throw Error("invalid_quota");
+        return {
+          period,
+          count: row ? usageCount(row.data["count"]) : 0,
+          ...(row?.updateTime ? { updateTime: row.updateTime } : {}),
+        };
+      }),
+    );
+    const [mine, records] = await Promise.all([
+      firestoreGetDoc(path + userDay, idToken),
+      // Include legacy usage and all members. Rollups have no date field.
+      firestoreRunQuery(parent, "aylaUsage", idToken, {
+        limit: null,
+        where: {
+          compositeFilter: {
+            op: "AND",
+            filters: [
+              {
+                fieldFilter: {
+                  field: { fieldPath: "date" },
+                  op: "GREATER_THAN_OR_EQUAL",
+                  value: { stringValue: month + "-01" },
+                },
+              },
+              {
+                fieldFilter: {
+                  field: { fieldPath: "date" },
+                  op: "LESS_THAN_OR_EQUAL",
+                  value: { stringValue: month + "-31" },
+                },
+              },
+            ],
+          },
         },
-      },
-      limit: 200,
-    }),
-  ]);
-
-  const currentUserCount =
-    typeof myUsageDoc?.data["count"] === "number" ? myUsageDoc.data["count"] : 0;
-  let currentFamilyTotal = 0;
-  for (const row of familyUsageDocs) {
-    if (typeof row.data["count"] === "number") {
-      currentFamilyTotal += row.data["count"];
+      }),
+    ]);
+    let familyDay = 0,
+      userMonth = 0,
+      familyMonth = 0;
+    for (const row of records) {
+      const n = usageCount(row.data["count"]);
+      familyMonth += n;
+      if (row.data["date"] === date) familyDay += n;
+      if (row.data["user_id"] === uid) userMonth += n;
+    }
+    // Aggregate counters survive individual account cleanup.
+    familyDay = Math.max(familyDay, counters[1]!.count);
+    familyMonth = Math.max(familyMonth, counters[0]!.count);
+    const user = mine ? usageCount(mine.data["count"]) : 0;
+    if (
+      user >= userCap ||
+      familyDay >= familyCap ||
+      userMonth >= userMonthCap ||
+      familyMonth >= familyMonthCap
+    )
+      throw Error("rate_limit");
+    try {
+      await firestoreCommitUsageIncrement({
+        familyId,
+        uid,
+        date,
+        idToken,
+        currentCount: user,
+        counters,
+        ...(mine?.updateTime ? { existingUpdateTime: mine.updateTime } : {}),
+      });
+      return { userCount: user + 1, familyCount: familyDay + 1 };
+    } catch (e) {
+      if (!(e instanceof Error) || attempt === 6) throw e;
+      // Rules can reject stale counts before the updateTime precondition.
+      // A changed version and still-authorized read distinguish contention.
+      if (e.message === "forbidden") {
+        const current = await firestoreGetDoc(path + month, idToken);
+        if (!current || current.updateTime === counters[0]!.updateTime) throw e;
+      } else if (e.message !== "usage_conflict") throw e;
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 10 * 2 ** attempt));
     }
   }
-
-  if (currentUserCount >= userCap || currentFamilyTotal >= familyCap) {
-    throw new Error("rate_limit");
-  }
-
-  await firestoreCommitUsageIncrement({
-    familyId: params.familyId,
-    uid: params.uid,
-    date: params.date,
-    idToken: params.idToken,
-    currentCount: currentUserCount,
-    ...(myUsageDoc?.updateTime ? { existingUpdateTime: myUsageDoc.updateTime } : {}),
-  });
-
-  return {
-    userCount: currentUserCount + 1,
-    familyCount: currentFamilyTotal + 1,
-  };
+  throw Error("usage_conflict");
 }
 
 export async function loadPermittedAylaContext(params: {

@@ -872,7 +872,11 @@ export const en = {
   "ayla.clearHistoryConfirm": "Remove all messages from your Ayla chat history?",
   "ayla.cleared": "Your chat history was cleared.",
   "ayla.error.offline": "You are offline. Reconnect and try again.",
-  "ayla.error.rateLimit": "Daily limit reached for today. Please try again tomorrow.",
+  "ayla.error.rateLimit": "Daily or monthly usage limit reached. Please try again later.",
+  "ayla.history.unsaved":
+    "Some messages are only on this screen. They may disappear when you leave.",
+  "ayla.history.clearFailed": "History cleanup is incomplete. Please retry.",
+  "ayla.error.length": "Please shorten your message to 2,000 characters.",
   "ayla.error.empty": "Ayla didn't send a complete reply. Please try again.",
   "ayla.error.server": "Ayla couldn't reply right now. Please try again.",
   "ayla.error.forbidden": "Join or activate a family first to chat with Ayla.",

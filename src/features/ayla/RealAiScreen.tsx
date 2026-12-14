@@ -32,6 +32,7 @@ import { useT } from "@/i18n";
 import type { Dict } from "@/i18n/en";
 import type { AylaMessageRow, AylaProposal } from "@/integrations/firebase/types";
 import { sendAylaChatTurn, type AylaClientErrorCode } from "./chat";
+import { AYLA_MESSAGE_MAX, AYLA_MAX_HISTORY_TURNS, AYLA_REPLY_MAX } from "./config";
 import { isYouthRole } from "./safety";
 import {
   clearAylaHistory,
@@ -166,7 +167,7 @@ export function RealAiScreen({
   active = true,
   initialPrompt = null,
   initialPromptNonce = 0,
-  youthAvailable = true,
+  youthAvailable = false,
 }: {
   account: AccountData;
   active?: boolean;
@@ -198,7 +199,11 @@ export function RealAiScreen({
   const [streamingText, setStreamingText] = useState("");
   const [streamingSafety, setStreamingSafety] = useState<string | null>(null);
   const [streamingProposal, setStreamingProposal] = useState<AylaProposal | null>(null);
-  const [pendingUserMsg, setPendingUserMsg] = useState<AylaMessageRow | null>(null);
+  const [failedWrites, setFailedWrites] = useState<ReadonlySet<string>>(new Set());
+  const live = useRef(false);
+  const [localTurns, setLocalTurns] = useState<AylaMessageRow[]>([]);
+  const [clearFailed, setClearFailed] = useState(false);
+  const writes = useRef(new Set<Promise<void>>());
   const [sessionView, setSessionView] = useState<AylaSessionView>({ kind: "landing" });
   const [sheetOpen, setSheetOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -275,11 +280,50 @@ export function RealAiScreen({
   const messagesQuery = useQuery({
     queryKey: ["ayla", "messages", userId],
     queryFn: () => fetchAylaMessages(userId),
-    enabled: Boolean(userId),
+    enabled:
+      Boolean(userId) && (!isYouthRole(account.membership?.role ?? "child") || youthAvailable),
     staleTime: 15000,
   });
 
-  const savedMessages = useMemo(() => messagesQuery.data ?? [], [messagesQuery.data]);
+  const savedMessages = useMemo(() => {
+    const remote = messagesQuery.data ?? [];
+    const known = new Set(remote.map((m) => m.id));
+    const fallback = localTurns.filter((m) => m.user_id === userId && !known.has(m.id));
+    if (!fallback.length) return remote;
+    return [...remote, ...fallback].sort(
+      (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
+    );
+  }, [messagesQuery.data, localTurns, userId]);
+  const unsavedIds = new Set(localTurns.filter((m) => m.user_id === userId).map((m) => m.id));
+  const newTurnIds = useRef(new Set<string>());
+  const remember = (message: AylaMessageRow) => {
+    newTurnIds.current.add(message.id);
+    setLocalTurns((old) => [...old, message]);
+    const { id, role, text, proposal, safety_notice } = message;
+    const write = Promise.resolve()
+      .then(() => saveAylaMessage(userId, { id, role, text, proposal, safety_notice }))
+      .then(async () => {
+        if (!live.current) return;
+        const key = ["ayla", "messages", userId];
+        if (qc.getQueryState(key)?.fetchStatus === "fetching") {
+          await qc.invalidateQueries({ queryKey: key });
+        }
+        if (!live.current) return;
+        qc.setQueryData<AylaMessageRow[]>(["ayla", "messages", userId], (old) => {
+          if (old?.some((m) => m.id === id)) return old;
+          return [...(old ?? []), message].sort(
+            (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
+          );
+        });
+        setLocalTurns((old) => old.filter((m) => m.id !== id));
+      })
+      .catch(() => {
+        setFailedWrites((old) => new Set([...old, id]));
+        // Keep the exact turn in this account's memory. Never retry a model call to save history.
+      });
+    writes.current.add(write);
+    void write.finally(() => writes.current.delete(write));
+  };
 
   const untitledLabel = t("ayla.session.untitled");
   const sessions = useMemo(
@@ -290,17 +334,14 @@ export function RealAiScreen({
   const showContinueCard = isSessionWithinContinueWindow(latestSession);
   const recentSessions = useMemo(() => sessions.slice(0, AYLA_RECENT_CHATS_LIMIT), [sessions]);
 
-  const visibleMessages = useMemo(() => {
-    const base = filterMessagesForSessionView(savedMessages, sessionView);
-    if (
-      pendingUserMsg &&
-      sessionView.kind !== "readonly" &&
-      !base.some((m) => m.id === pendingUserMsg.id)
-    ) {
-      return [...base, pendingUserMsg];
-    }
-    return base;
-  }, [savedMessages, sessionView, pendingUserMsg]);
+  const visibleMessages = useMemo(
+    () =>
+      sessionView.kind === "active_new"
+        ? // An in-flight history query can finish after the first prompt.
+          savedMessages.filter((m) => newTurnIds.current.has(m.id))
+        : filterMessagesForSessionView(savedMessages, sessionView),
+    [savedMessages, sessionView],
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -315,7 +356,9 @@ export function RealAiScreen({
   }, []);
 
   useEffect(() => {
+    live.current = true;
     return () => {
+      live.current = false;
       voiceCancelledRef.current = true;
       abortRef.current?.abort();
       transcribeAbortRef.current?.abort();
@@ -372,7 +415,7 @@ export function RealAiScreen({
 
   const listening = voicePhase === "listening";
   const voiceThinking = voicePhase === "thinking";
-  const busy = thinking || voiceThinking;
+  const busy = thinking || voiceThinking || clearing;
   const isReadOnlySession = sessionView.kind === "readonly";
   const orbState: OrbState = listening
     ? "listening"
@@ -404,7 +447,15 @@ export function RealAiScreen({
 
   const send = async (rawText: string) => {
     const text = rawText.trim();
-    if (busy || isReadOnlySession || !text || !userId || !familyId) return;
+    if (
+      busy ||
+      isReadOnlySession ||
+      !text ||
+      text.length > AYLA_MESSAGE_MAX ||
+      !userId ||
+      !familyId
+    )
+      return;
 
     if (!online) {
       setErrorCode("offline");
@@ -420,8 +471,14 @@ export function RealAiScreen({
     setLastFailedDraft(text);
     setAtBottom(true);
 
-    const recentHistory = visibleMessages.slice(-6).map((m) => ({ role: m.role, text: m.text }));
+    const recentHistory = visibleMessages.slice(-AYLA_MAX_HISTORY_TURNS).map((m) => ({
+      role: m.role,
+      text: m.text
+        .slice(0, m.role === "user" ? AYLA_MESSAGE_MAX : AYLA_REPLY_MAX)
+        .replace(/[\uD800-\uDBFF]$/, ""),
+    }));
     if (sessionView.kind === "landing") {
+      newTurnIds.current.clear();
       setSessionView({
         kind: "active_new",
         excludedIds: new Set(savedMessages.map((m) => m.id)),
@@ -438,24 +495,12 @@ export function RealAiScreen({
       created_at: new Date().toISOString(),
     };
 
-    setPendingUserMsg(userMsg);
     setThinking(true);
     setStreamingText("");
     setStreamingSafety(null);
     setStreamingProposal(null);
 
-    try {
-      await saveAylaMessage(userId, {
-        id: userMsg.id,
-        role: "user",
-        text: userMsg.text,
-        proposal: null,
-        safety_notice: false,
-      });
-      await qc.invalidateQueries({ queryKey: ["ayla", "messages", userId] });
-    } catch {
-      // Keep optimistic pendingUserMsg even if history write fails transiently
-    }
+    remember(userMsg);
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -483,43 +528,46 @@ export function RealAiScreen({
           setStreamingSafety(notice);
         },
       },
-    });
+    }).catch(() => ({ ok: false as const, code: "server_error" as const }));
 
+    if (controller.signal.aborted || abortRef.current !== controller) return;
     setThinking(false);
 
     if (!result.ok) {
       setStreamingText("");
       setStreamingProposal(null);
       setStreamingSafety(null);
-      setPendingUserMsg(null);
       setErrorCode(result.code);
       setDraft(text);
       return;
     }
 
-    const assistantId = crypto.randomUUID();
-    try {
-      await saveAylaMessage(userId, {
-        id: assistantId,
-        role: "assistant",
-        text: accText.trim(),
-        proposal: accProposal,
-        safety_notice: hasSafety,
-      });
-      await qc.invalidateQueries({ queryKey: ["ayla", "messages", userId] });
-    } catch {
-      // If saving fails, leave visible via query refetch fallback
-    }
+    remember({
+      id: crypto.randomUUID(),
+      user_id: userId,
+      role: "assistant",
+      text: accText.trim(),
+      proposal: accProposal,
+      safety_notice: hasSafety,
+      created_at: new Date().toISOString(),
+    });
 
     setStreamingText("");
     setStreamingProposal(null);
     setStreamingSafety(null);
-    setPendingUserMsg(null);
     setLastFailedDraft("");
   };
 
   const handleConfirmProposal = async (msg: AylaMessageRow) => {
-    if (!msg.proposal || !familyId || !userId || !memberId) return;
+    if (
+      isReadOnlySession ||
+      unsavedIds.has(msg.id) ||
+      !msg.proposal ||
+      !familyId ||
+      !userId ||
+      !memberId
+    )
+      return;
     setBusyProposalId(msg.id);
     setProposalErrorId(null);
     try {
@@ -547,7 +595,7 @@ export function RealAiScreen({
   };
 
   const handleCancelProposal = async (msg: AylaMessageRow) => {
-    if (!msg.proposal || !userId) return;
+    if (isReadOnlySession || unsavedIds.has(msg.id) || !msg.proposal || !userId) return;
     setBusyProposalId(msg.id);
     setProposalErrorId(null);
     try {
@@ -561,15 +609,25 @@ export function RealAiScreen({
   };
 
   const handleClearHistory = async () => {
-    if (!userId || clearing) return;
+    if (!userId || busy || busyProposalId) return;
+    setClearFailed(false);
+    setClearedBanner(false);
     setClearing(true);
     try {
+      await Promise.all([...writes.current]);
+      await qc.cancelQueries({ queryKey: ["ayla", "messages", userId] });
       await clearAylaHistory(userId);
+      await qc.cancelQueries({ queryKey: ["ayla", "messages", userId] });
+      qc.setQueryData(["ayla", "messages", userId], []);
+      setLocalTurns([]);
+      setFailedWrites(new Set());
+      setErrorCode(null);
+      setLastFailedDraft("");
       setSessionView({ kind: "landing" });
-      setPendingUserMsg(null);
       setConfirmClear(false);
       setClearedBanner(true);
-      await qc.invalidateQueries({ queryKey: ["ayla", "messages", userId] });
+    } catch {
+      setClearFailed(true);
     } finally {
       setClearing(false);
     }
@@ -834,7 +892,6 @@ export function RealAiScreen({
     setStreamingText("");
     setStreamingProposal(null);
     setStreamingSafety(null);
-    setPendingUserMsg(null);
     setErrorCode(null);
     setVoiceErrorCode(null);
     setSessionView({ kind: "landing" });
@@ -854,7 +911,6 @@ export function RealAiScreen({
     setStreamingText("");
     setStreamingProposal(null);
     setStreamingSafety(null);
-    setPendingUserMsg(null);
     setErrorCode(null);
     setVoiceErrorCode(null);
     lastInteractionRef.current = Date.now();
@@ -1136,6 +1192,7 @@ export function RealAiScreen({
                         <ProposalCard
                           proposal={m.proposal}
                           timezone={timezone}
+                          readOnly={isReadOnlySession || unsavedIds.has(m.id)}
                           busy={busyProposalId === m.id}
                           hasError={proposalErrorId === m.id}
                           onConfirm={() => void handleConfirmProposal(m)}
@@ -1200,6 +1257,16 @@ export function RealAiScreen({
       </div>
 
       <div className="composer-dock shrink-0 px-3 pt-1">
+        {visibleMessages.some((m) => failedWrites.has(m.id) && unsavedIds.has(m.id)) && (
+          <p role="status" className="mb-2 text-center text-xs text-muted-foreground">
+            {t("ayla.history.unsaved")}
+          </p>
+        )}
+        {draft.trim().length > AYLA_MESSAGE_MAX && (
+          <p role="alert" className="mb-2 text-center text-xs text-destructive">
+            {t("ayla.error.length")}
+          </p>
+        )}
         {isReadOnlySession ? (
           <div
             data-testid="ayla-readonly-bar"
@@ -1364,7 +1431,7 @@ export function RealAiScreen({
                 onValueChange={setDraft}
                 onSend={(v) => void send(v)}
                 onMic={handleMic}
-                actionsDisabled={busy}
+                actionsDisabled={busy || draft.trim().length > AYLA_MESSAGE_MAX}
               />
             )}
           </>
@@ -1393,7 +1460,8 @@ export function RealAiScreen({
         }}
         confirmClear={confirmClear}
         setConfirmClear={setConfirmClear}
-        clearing={clearing}
+        clearing={busy || Boolean(busyProposalId)}
+        clearFailed={clearFailed}
         clearedBanner={clearedBanner}
         onConfirmClear={() => void handleClearHistory()}
       />
@@ -1474,6 +1542,7 @@ function SafetyNoticeCard({ text }: { text?: string }) {
 function ProposalCard({
   proposal,
   timezone,
+  readOnly = false,
   busy,
   hasError,
   onConfirm,
@@ -1481,6 +1550,7 @@ function ProposalCard({
 }: {
   proposal: AylaProposal;
   timezone: string;
+  readOnly?: boolean;
   busy: boolean;
   hasError: boolean;
   onConfirm: () => void;
@@ -1596,7 +1666,7 @@ function ProposalCard({
         <div className="mt-3 grid grid-cols-2 gap-2">
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || readOnly}
             onClick={onCancel}
             className="pressable min-h-11 rounded-full bg-surface text-sm font-bold text-ink disabled:opacity-50"
           >
@@ -1604,7 +1674,7 @@ function ProposalCard({
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || readOnly}
             onClick={onConfirm}
             className="pressable min-h-11 rounded-full bg-forest text-sm font-bold text-white disabled:opacity-50"
           >
@@ -1637,6 +1707,7 @@ function AylaHistorySheet({
   confirmClear,
   setConfirmClear,
   clearing,
+  clearFailed,
   clearedBanner,
   onConfirmClear,
 }: {
@@ -1649,6 +1720,7 @@ function AylaHistorySheet({
   confirmClear: boolean;
   setConfirmClear: (v: boolean) => void;
   clearing: boolean;
+  clearFailed: boolean;
   clearedBanner: boolean;
   onConfirmClear: () => void;
 }) {
@@ -1702,6 +1774,11 @@ function AylaHistorySheet({
         </p>
       )}
 
+      {clearFailed && (
+        <p role="alert" className="text-center text-sm text-destructive">
+          {t("ayla.history.clearFailed")}
+        </p>
+      )}
       {messages.length > 0 && (
         <div className="mt-4 rounded-3xl bg-surface p-3">
           {!confirmClear ? (
