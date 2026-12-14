@@ -1,5 +1,5 @@
-import type { Role } from "@/features/account/rules";
-import type { Audience } from "@/features/location/rules";
+import type { FamilyRole as Role } from "@/integrations/firebase/types";
+import type { LocationAudience as Audience } from "@/integrations/firebase/types";
 import type {
   AlertPreferences,
   PlaceEventKind,
@@ -11,7 +11,7 @@ import type {
 
 export const SOS_MAX_PER_HOUR = 3;
 export const SOS_RATE_WINDOW_MS = 60 * 60 * 1000;
-export const SOS_HOLD_DURATION_MS = 2000;
+export const SOS_HOLD_DURATION_MS = 3000;
 export const MAX_PLACE_ACCURACY_M = 200;
 export const PLACE_MIN_HYSTERESIS_M = 50;
 export const PLACE_HYSTERESIS_RATIO = 0.25;

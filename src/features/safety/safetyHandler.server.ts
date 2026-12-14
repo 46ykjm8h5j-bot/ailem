@@ -1,6 +1,6 @@
 import { z } from "zod";
-import type { Role } from "@/features/account/rules";
-import type { Audience } from "@/features/location/rules";
+import type { FamilyRole as Role } from "@/integrations/firebase/types";
+import type { LocationAudience as Audience } from "@/integrations/firebase/types";
 import {
   firestoreGetDoc,
   firestoreRunQuery,
@@ -121,10 +121,19 @@ async function loadFamilyGraph(
     status: String(d.data["status"] ?? "removed") as SafetyMemberBrief["status"],
   }));
 
-  const guardians: SafetyGuardianLink[] = guardianDocs.map((d) => ({
-    guardian_member_id: String(d.data["guardian_member_id"] ?? ""),
-    child_member_id: String(d.data["child_member_id"] ?? ""),
-  }));
+  const guardians: SafetyGuardianLink[] = guardianDocs
+    .filter((d) => {
+      const guardian = memberDocs.find((m) => m.id === d.data["guardian_member_id"]);
+      return (
+        guardian &&
+        typeof d.data["assigned_by"] === "string" &&
+        d.data["assigned_by"] !== guardian.data["user_id"]
+      );
+    })
+    .map((d) => ({
+      guardian_member_id: String(d.data["guardian_member_id"] ?? ""),
+      child_member_id: String(d.data["child_member_id"] ?? ""),
+    }));
 
   return { members, guardians };
 }
@@ -239,6 +248,7 @@ function buildAlertWrites(params: {
 async function readSharedCoordsIfSharing(
   actor: SafetyActor,
   transaction: string,
+  forSos = false,
 ): Promise<{
   sharing: boolean;
   audience: Audience;
@@ -267,6 +277,20 @@ async function readSharedCoordsIfSharing(
     transaction,
     actor.idToken,
   );
+  if (forSos) {
+    const stamp = Date.parse(String(loc?.data["updated_at"] ?? ""));
+    const start = Date.parse(String(setting.data["updated_at"] ?? ""));
+    const age = Date.now() - stamp;
+    if (
+      !(age >= 0 && age < 295000 && stamp >= start) ||
+      !["family", "adults"].includes(String(audienceRaw)) ||
+      loc?.data["audience"] !== audienceRaw ||
+      loc.data["user_id"] !== actor.uid ||
+      setting.data["user_id"] !== actor.uid
+    ) {
+      return { sharing: false, audience, lat: null, lng: null, accuracyM: null };
+    }
+  }
   const lat = typeof loc?.data["lat"] === "number" ? loc.data["lat"] : null;
   const lng = typeof loc?.data["lng"] === "number" ? loc.data["lng"] : null;
   const accuracyM = typeof loc?.data["accuracy_m"] === "number" ? loc.data["accuracy_m"] : null;
@@ -288,7 +312,11 @@ async function readSharedCoordsIfSharing(
   return { sharing: true, audience, lat, lng, accuracyM };
 }
 
-async function handleTriggerSos(actor: SafetyActor, body: unknown): Promise<Response> {
+async function handleTriggerSos(
+  actor: SafetyActor,
+  body: unknown,
+  withoutFix = false,
+): Promise<Response> {
   const parsed = triggerSosSchema.safeParse(body);
   if (!parsed.success) return jsonResponse(400, { code: "invalid_request" });
   const note = (parsed.data.note ?? "").trim().slice(0, 200);
@@ -300,6 +328,7 @@ async function handleTriggerSos(actor: SafetyActor, body: unknown): Promise<Resp
     status: "active",
   });
 
+  let attemptedFix = false;
   const tx = await beginFirestoreTransaction(actor.idToken);
   try {
     const rateDoc = await getDocInTransaction(
@@ -329,7 +358,15 @@ async function handleTriggerSos(actor: SafetyActor, body: unknown): Promise<Resp
       });
     }
 
-    const coords = await readSharedCoordsIfSharing(actor, tx);
+    // A location read is optional. Never delay a youth alert for a fix.
+    const coords = withoutFix
+      ? { lat: null, lng: null, accuracyM: null }
+      : await readSharedCoordsIfSharing(actor, tx, true).catch(() => ({
+          lat: null,
+          lng: null,
+          accuracyM: null,
+        }));
+    attemptedFix = coords.lat !== null;
     const sosId = makeDocId("sos");
     const audienceScope = actor.role === "child" || actor.role === "teen" ? "guardians" : "adults";
 
@@ -410,6 +447,15 @@ async function handleTriggerSos(actor: SafetyActor, body: unknown): Promise<Resp
     });
   } catch (err) {
     await rollbackFirestoreTransaction(tx, actor.idToken);
+    // Retry only a definitively rejected write. A lost response might
+    // already represent a committed SOS and must never trigger a second one.
+    if (
+      attemptedFix &&
+      err instanceof Error &&
+      ["tx_conflict", "forbidden"].includes(err.message)
+    ) {
+      return handleTriggerSos(actor, body, true);
+    }
     throw err;
   }
 }
@@ -458,7 +504,20 @@ async function handleSosStateChange(
           tx,
           actor.idToken,
         );
-        isGuardian = gDoc !== null;
+        isGuardian =
+          !!gDoc &&
+          gDoc.data["guardian_member_id"] === actor.memberId &&
+          gDoc.data["child_member_id"] === sos.memberId &&
+          typeof gDoc.data["assigned_by"] === "string" &&
+          gDoc.data["assigned_by"] !== actor.uid;
+      }
+      const listed = sosDoc.data["recipientMemberIds"];
+      if (
+        sos.memberId !== actor.memberId &&
+        (!Array.isArray(listed) || !listed.includes(actor.memberId))
+      ) {
+        await rollbackFirestoreTransaction(tx, actor.idToken);
+        return jsonResponse(403, { code: "forbidden" });
       }
       if (!canResolveSos(sos, actor.memberId, actor.role, isGuardian)) {
         await rollbackFirestoreTransaction(tx, actor.idToken);

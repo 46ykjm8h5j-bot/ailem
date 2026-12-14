@@ -103,10 +103,15 @@ service cloud.firestore {
       return isFamilyMember(familyId) && (memberRole(familyId) in ['owner', 'adult']);
     }
 
+    function independentPair(f, guardian, child, uid) {
+      let pair = get(/databases/$(database)/documents/families/$(f)/guardians/$(guardian + '_' + child)).data;
+      return pair.guardian_member_id == guardian && pair.child_member_id == child
+        && isValidId(pair.assigned_by) && pair.assigned_by != uid;
+    }
+
     function isGuardianOf(familyId, targetMemberId) {
-      return isFamilyMember(familyId)
-        && isValidId(targetMemberId)
-        && exists(/databases/$(database)/documents/families/$(familyId)/guardians/$(myMemberId(familyId) + '_' + targetMemberId));
+      return isFamilyAdult(familyId) && isValidId(targetMemberId)
+        && independentPair(familyId,myMemberId(familyId),targetMemberId,request.auth.uid);
     }
 
     function isAssignedGuardian(familyId) {
@@ -934,7 +939,7 @@ service cloud.firestore {
       let id = proof.guardian_id + '_' + m;
       let pair = get(/databases/$(database)/documents/families/$(f)/guardians/$(id)).data;
       return proof.verified_at is timestamp && proof.assignment_at == pair.created_at
-        && pair.guardian_member_id == proof.guardian_id && pair.child_member_id == m
+        && pair.assigned_by != proof.guardian_uid && pair.guardian_member_id == proof.guardian_id && pair.child_member_id == m
         && activeLocationMember(f, proof.guardian_id, proof.guardian_uid, ['owner','adult'])
         && activeLocationMember(f, m, proof.youth_uid, ['child','teen']);
     }
@@ -1024,23 +1029,25 @@ service cloud.firestore {
     }
 
     function canReceiveSosFrom(familyId, recipientMemberId, senderMemberId, senderRole) {
-      return isValidId(recipientMemberId)
-        && recipientMemberId != senderMemberId
-        && exists(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId))
-        && get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.status == 'active'
-        && (
-          (
-            (senderRole in ['child', 'teen'])
-            && (
-              get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role == 'owner'
-              || exists(/databases/$(database)/documents/families/$(familyId)/guardians/$(recipientMemberId + '_' + senderMemberId))
-            )
-          )
-          || (
-            (senderRole in ['owner', 'adult'])
-            && (get(/databases/$(database)/documents/families/$(familyId)/members/$(recipientMemberId)).data.role in ['owner', 'adult'])
-          )
-        );
+      let m = get(memberDocPath(familyId,recipientMemberId)).data;
+      return recipientMemberId != senderMemberId && m.status == 'active'
+        && (m.role == 'owner' || (m.role == 'adult'
+          && (senderRole in ['owner','adult'] || independentPair(familyId,recipientMemberId,senderMemberId,m.user_id))));
+    }
+
+    function sosRecipient(f,d) {
+      return myMemberId(f) in d.recipientMemberIds && memberRole(f) in ['owner','adult']
+        && (d.audienceScope == 'adults' || (d.lat == null && (memberRole(f) == 'owner' || isGuardianOf(f,d.memberId))));
+    }
+
+    function validSosFix(f,d) {
+      let point = getAfter(pointPath(f,d.memberId)).data;
+      let settings = getAfter(settingPath(f,d.memberId)).data;
+      return isMemberSharingNow(f,d.memberId) && settings.audience in ['family','adults']
+        && point.audience == settings.audience && point.user_id == request.auth.uid
+        && point.updated_at >= settings.updated_at && point.updated_at <= request.time
+        && point.updated_at >= request.time - duration.value(5,'m')
+        && point.lat == d.lat && point.lng == d.lng && point.accuracy_m == d.accuracyM;
     }
 
     function canRecipientViewAudience(familyId, recipientMemberId, subjectMemberId, audience) {
@@ -1391,7 +1398,7 @@ service cloud.firestore {
       let actor = myMemberId(f);
       let pair = get(/databases/$(database)/documents/families/$(f)/guardians/$(actor + '_' + child)).data;
       let youth = get(memberDocPath(f, child)).data;
-      return actor != child && pair.guardian_member_id == actor && pair.child_member_id == child
+      return actor != child && pair.assigned_by != request.auth.uid && pair.guardian_member_id == actor && pair.child_member_id == child
         && activeLocationMember(f, actor, request.auth.uid, ['owner','adult'])
         && activeLocationMember(f, child, youth.user_id, ['child','teen']);
     }
@@ -1955,6 +1962,10 @@ service cloud.firestore {
           && isValidCompositeId(assignmentId)
           && isValidGuardian(request.resource.data, familyId, assignmentId)
           && request.resource.data.assigned_by == request.auth.uid
+          && request.resource.data.guardian_member_id != myMemberId(familyId)
+          && get(memberDocPath(familyId,request.resource.data.guardian_member_id)).data.user_id != request.auth.uid
+          && get(memberDocPath(familyId,request.resource.data.guardian_member_id)).data.status == 'active'
+          && get(memberDocPath(familyId,request.resource.data.child_member_id)).data.status == 'active'
           && request.resource.data.created_at == request.time
           && exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.guardian_member_id))
           && (get(/databases/$(database)/documents/families/$(familyId)/members/$(request.resource.data.guardian_member_id)).data.role in ['owner', 'adult'])
@@ -1984,6 +1995,7 @@ service cloud.firestore {
 
         allow create, update: if isFamilyOwner(familyId)
           && isValidId(memberId)
+          && memberId != myMemberId(familyId)
           && isValidGuardianMemberIndex(request.resource.data, familyId, memberId)
           && request.resource.data.updated_at == request.time;
 
@@ -2747,21 +2759,8 @@ service cloud.firestore {
       // SOS Events (/families/{familyId}/sosEvents/{sosId})
       // -----------------------------------------------------------------------
       match /sosEvents/{sosId} {
-        allow get: if isFamilyMember(familyId)
-          && isValidId(sosId)
-          && (
-            resource.data.memberId == myMemberId(familyId)
-            || (isFamilyOwner(familyId) && (resource.data.audienceScope == 'adults' || resource.data.lat == null))
-            || (isFamilyAdult(familyId) && resource.data.audienceScope == 'adults')
-            || (isFamilyAdult(familyId) && resource.data.lat == null && isGuardianOf(familyId, resource.data.memberId))
-          );
-        allow list: if isFamilyMember(familyId)
-          && (
-            resource.data.memberId == myMemberId(familyId)
-            || (isFamilyOwner(familyId) && (resource.data.audienceScope == 'adults' || resource.data.lat == null))
-            || (isFamilyAdult(familyId) && resource.data.audienceScope == 'adults')
-            || (isFamilyAdult(familyId) && resource.data.lat == null && isGuardianOf(familyId, resource.data.memberId))
-          );
+        allow get, list: if isFamilyMember(familyId)
+          && (resource.data.memberId == myMemberId(familyId) || sosRecipient(familyId,resource.data));
 
         allow create: if isFamilyMember(familyId)
           && isValidId(sosId)
@@ -2770,7 +2769,7 @@ service cloud.firestore {
           && request.resource.data.senderRole == memberRole(familyId)
           && request.resource.data.audienceScope == (memberRole(familyId) in ['child', 'teen'] ? 'guardians' : 'adults')
           && request.resource.data.state == 'active'
-          && (request.resource.data.lat == null || isMemberSharingNow(familyId, myMemberId(familyId)))
+          && (request.resource.data.lat == null || validSosFix(familyId,request.resource.data))
           && request.resource.data.createdAt == request.time
           && request.resource.data.resolvedAt == null
           && request.resource.data.resolvedBy == null
@@ -2780,25 +2779,17 @@ service cloud.firestore {
 
         allow update: if isFamilyMember(familyId)
           && isValidId(sosId)
-          && isValidSosEvent(request.resource.data)
           && resource.data.state == 'active'
           && onlyChangedFields(['state', 'resolvedAt', 'resolvedBy'])
           && request.resource.data.resolvedAt == request.time
           && request.resource.data.resolvedBy == myMemberId(familyId)
-          && (
-            (
-              request.resource.data.state == 'cancelled'
-              && resource.data.memberId == myMemberId(familyId)
-            )
-            || (
-              request.resource.data.state == 'resolved'
-              && (
-                resource.data.memberId == myMemberId(familyId)
-                || isFamilyOwner(familyId)
-                || isGuardianOf(familyId, resource.data.memberId)
-              )
-            )
-          );
+          && (resource.data.memberId == myMemberId(familyId)
+            ? request.resource.data.state in ['cancelled','resolved']
+            : request.resource.data.state == 'resolved'
+              && myMemberId(familyId) in resource.data.recipientMemberIds
+              && (resource.data.audienceScope == 'adults' || resource.data.lat == null)
+              && (memberRole(familyId) == 'owner'
+                || (memberRole(familyId) == 'adult' && independentPair(familyId,myMemberId(familyId),resource.data.memberId,request.auth.uid))));
 
         allow delete: if false;
       }
@@ -2854,8 +2845,6 @@ service cloud.firestore {
           && (
             resource.data.memberId == myMemberId(familyId)
             || resource.data.sosMemberId == myMemberId(familyId)
-            || isFamilyOwner(familyId)
-            || (isFamilyAdult(familyId) && isGuardianOf(familyId, resource.data.sosMemberId))
           );
 
         allow create: if isFamilyMember(familyId)
@@ -2865,12 +2854,9 @@ service cloud.firestore {
           && request.resource.data.seenAt == request.time
           && exists(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId))
           && get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.memberId == request.resource.data.sosMemberId
-          && canReceiveSosFrom(
-            familyId,
-            myMemberId(familyId),
-            request.resource.data.sosMemberId,
-            get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.senderRole
-          );
+          && get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.state == 'active'
+          && request.resource.data.sosMemberId != myMemberId(familyId)
+          && sosRecipient(familyId,get(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data);
 
         allow update, delete: if false;
       }
@@ -2970,7 +2956,10 @@ service cloud.firestore {
         allow get, list: if isFamilyMember(familyId)
           && (
             resource.data.subjectMemberId == myMemberId(familyId)
-            || (myMemberId(familyId) in resource.data.recipientMemberIds)
+            || (myMemberId(familyId) in resource.data.recipientMemberIds
+              && (resource.data.kind != 'sos' || (isFamilyAdult(familyId)
+                && (isFamilyOwner(familyId) || get(memberDocPath(familyId,resource.data.subjectMemberId)).data.role in ['owner','adult']
+                  || isGuardianOf(familyId,resource.data.subjectMemberId)))))
           );
 
         allow create: if isFamilyMember(familyId)
@@ -2983,6 +2972,8 @@ service cloud.firestore {
             (
               request.resource.data.kind == 'sos'
               && request.resource.data.sosId != null
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.recipientMemberIds == request.resource.data.recipientMemberIds
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.memberId == myMemberId(familyId)
               && existsAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId))
               && getAfter(/databases/$(database)/documents/families/$(familyId)/sosEvents/$(request.resource.data.sosId)).data.createdAt == request.time
             )

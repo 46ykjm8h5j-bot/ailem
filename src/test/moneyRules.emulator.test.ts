@@ -125,6 +125,7 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
       }
       await setDoc(doc(db, "families/fam1/guardians/m-adult_m-child1"), {
         guardian_member_id: adultMemberId,
+        assigned_by: ownerUid,
         child_member_id: child1MemberId,
         created_at: now,
       });

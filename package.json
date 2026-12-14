@@ -13,6 +13,7 @@
     "build": "NODE_ENV=production vite build && cp .output/public/_shell.html .output/public/index.html",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
+    "preview:map": "node scripts/map-preview.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "vitest run",

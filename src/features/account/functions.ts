@@ -816,7 +816,8 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
 
     case "assign": {
       if (!profile.family_id) return { ok: false, error: "forbidden" };
-      if (data.guardianId === data.childId) return { ok: false, error: "forbidden" };
+      if (data.guardianId === data.childId || data.guardianId === uid)
+        return { ok: false, error: "forbidden" };
       const assignmentId = `${data.guardianId}_${data.childId}`;
       const path = `families/${profile.family_id}/guardians/${assignmentId}`;
       const batch = writeBatch(db);

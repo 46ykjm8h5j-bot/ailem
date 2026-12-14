@@ -128,7 +128,7 @@ describe.skipIf(!hasEmulator)("Family Messaging Firestore Rules (Firebase Emulat
     memberId: string,
     opts: {
       count: number;
-      windowAgoMs: number;
+      windowStart: Timestamp;
       lastSentAgoMs: number;
       lastMessageId?: string;
     },
@@ -138,7 +138,7 @@ describe.skipIf(!hasEmulator)("Family Messaging Firestore Rules (Firebase Emulat
       const nowMs = Date.now();
       await setDoc(doc(db, rateLimitPath(memberId)), {
         memberId,
-        windowStart: Timestamp.fromMillis(nowMs - opts.windowAgoMs),
+        windowStart: opts.windowStart,
         count: opts.count,
         lastMessageId: opts.lastMessageId ?? "prev-msg",
         lastSentAt: Timestamp.fromMillis(nowMs - opts.lastSentAgoMs),
@@ -653,7 +653,7 @@ describe.skipIf(!hasEmulator)("Family Messaging Firestore Rules (Firebase Emulat
     const windowStart = Timestamp.fromMillis(Date.now() - 10_000);
     await seedRateLimit(ownerMemberId, {
       count: 1,
-      windowAgoMs: 10_000,
+      windowStart,
       lastSentAgoMs: 2_000,
       lastMessageId: "msg-1",
     });
@@ -821,7 +821,7 @@ describe.skipIf(!hasEmulator)("Family Messaging Firestore Rules (Firebase Emulat
     const activeWindow = Timestamp.fromMillis(Date.now() - 60_000);
     await seedRateLimit(ownerMemberId, {
       count: 500,
-      windowAgoMs: 60_000,
+      windowStart: activeWindow,
       lastSentAgoMs: 5_000,
       lastMessageId: "msg-500",
     });
@@ -837,7 +837,7 @@ describe.skipIf(!hasEmulator)("Family Messaging Firestore Rules (Firebase Emulat
     // Second message within 700ms -> denied (lastSentAt only 100ms ago)
     await seedRateLimit(ownerMemberId, {
       count: 5,
-      windowAgoMs: 60_000,
+      windowStart: activeWindow,
       lastSentAgoMs: 100,
       lastMessageId: "msg-recent",
     });
@@ -853,7 +853,7 @@ describe.skipIf(!hasEmulator)("Family Messaging Firestore Rules (Firebase Emulat
     // After >= 24h, window resets to count 1 -> allowed
     await seedRateLimit(ownerMemberId, {
       count: 500,
-      windowAgoMs: 25 * 60 * 60 * 1000,
+      windowStart: Timestamp.fromMillis(Date.now() - 25 * 60 * 60 * 1000),
       lastSentAgoMs: 60_000,
       lastMessageId: "msg-yesterday",
     });

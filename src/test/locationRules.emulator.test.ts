@@ -150,6 +150,7 @@ describe.skipIf(!host)("Location consent", () => {
       for (const m of ["kid", "teen"] as const) {
         batch.set(doc(db, "families/f/guardians/guardian_" + m), {
           guardian_member_id: "guardian",
+          assigned_by: "owner",
           child_member_id: m,
           created_at: proof(m).assignment_at,
         });
@@ -442,7 +443,7 @@ describe.skipIf(!host)("Location consent", () => {
           lng: coords ? 0 : null,
           accuracyM: coords ? 1 : null,
           note: "",
-          recipientMemberIds: ["guardian"],
+          recipientMemberIds: ["guardian", "owner"],
           createdAt: now(),
           resolvedAt: null,
           resolvedBy: null,
@@ -456,6 +457,7 @@ describe.skipIf(!host)("Location consent", () => {
         query(
           collection(clients.owner, "families/f/sosEvents"),
           and(
+            where("recipientMemberIds", "array-contains", "owner"),
             where("state", "==", "active"),
             or(where("audienceScope", "==", "adults"), where("lat", "==", null)),
           ),
@@ -466,6 +468,7 @@ describe.skipIf(!host)("Location consent", () => {
       getDocs(
         query(
           collection(clients.guardian, "families/f/sosEvents"),
+          where("recipientMemberIds", "array-contains", "guardian"),
           where("memberId", "==", "kid"),
           where("lat", "==", null),
         ),

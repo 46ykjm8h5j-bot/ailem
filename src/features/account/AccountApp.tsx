@@ -115,6 +115,7 @@ export function AccountApp() {
     myMemberId: account.membership?.id ?? "",
     myRole: account.membership?.role ?? "child",
     guardians: safetyCtx.guardians,
+    members: account.members,
     enabled: Boolean(account.family?.id && account.membership?.id),
   });
   const guardianChildIds = useMemo(

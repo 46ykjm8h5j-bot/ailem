@@ -62,6 +62,7 @@ vi.mock("@/features/money/firestoreTx.server", async (importOriginal) => {
   };
 });
 
+import * as safetyApi from "@/features/safety/api";
 import { handleSafetyRequest } from "@/features/safety/safetyHandler.server";
 
 const SAMPLE_MEMBERS = [
@@ -72,7 +73,9 @@ const SAMPLE_MEMBERS = [
   { id: "m-sibling", role: "teen" as const, status: "active" },
 ];
 
-const SAMPLE_GUARDIANS = [{ guardian_member_id: "m-guardian", child_member_id: "m-child" }];
+const SAMPLE_GUARDIANS = [
+  { assigned_by: "uid-owner", guardian_member_id: "m-guardian", child_member_id: "m-child" },
+];
 
 const SCHOOL_PLACE: SavedPlaceGeo = {
   id: "place-school",
@@ -191,6 +194,7 @@ describe("Milestone 6: Family Safety (SOS, Check-ins, Place Events, Alerts)", ()
     const runTriggerWithSharing = async (
       state: "sharing" | "off" | "paused",
       role: "adult" | "child" = "adult",
+      age = 1000,
     ) => {
       vi.resetAllMocks();
       mockedAuthAndRest.verifyFirebaseBearerToken.mockResolvedValueOnce({
@@ -209,10 +213,25 @@ describe("Milestone 6: Family Safety (SOS, Check-ins, Place Events, Alerts)", ()
       mockedAuthAndRest.beginFirestoreTransaction.mockResolvedValueOnce("tx-loc");
       mockedAuthAndRest.getDocInTransaction
         .mockResolvedValueOnce(null) // sosRateLimits
-        .mockResolvedValueOnce({ id: role === "child" ? "m-child" : "m-guardian", data: { state } })
         .mockResolvedValueOnce({
           id: role === "child" ? "m-child" : "m-guardian",
-          data: { lat: 40.3915, lng: 49.8692, accuracy_m: 18 },
+          data: {
+            state,
+            user_id: "uid-adult",
+            audience: "family",
+            updated_at: new Date(Date.now() - 600000).toISOString(),
+          },
+        })
+        .mockResolvedValueOnce({
+          id: role === "child" ? "m-child" : "m-guardian",
+          data: {
+            lat: 40.3915,
+            lng: 49.8692,
+            accuracy_m: 18,
+            user_id: "uid-adult",
+            audience: "family",
+            updated_at: new Date(Date.now() - age).toISOString(),
+          },
         });
       mockedAuthAndRest.commitFirestoreTransaction.mockResolvedValueOnce(undefined);
 
@@ -245,6 +264,9 @@ describe("Milestone 6: Family Safety (SOS, Check-ins, Place Events, Alerts)", ()
     expect(sharingRes.fields["lng"]).toEqual({ doubleValue: 49.8692 });
     expect(sharingRes.fields["accuracyM"]).toEqual({ doubleValue: 18 });
 
+    expect((await runTriggerWithSharing("sharing", "adult", 360000)).body.sharedLocation).toBe(
+      false,
+    );
     const offRes = await runTriggerWithSharing("off");
     expect(offRes.body.sharedLocation).toBe(false);
     expect(offRes.fields["lat"]).toEqual({ nullValue: null });
@@ -634,7 +656,7 @@ describe("Milestone 6: Family Safety (SOS, Check-ins, Place Events, Alerts)", ()
   });
 
   // 7. Hold-to-confirm cannot be triggered by an accidental tap
-  it("Test 7: SosHoldButton ignores an accidental short tap and only triggers after a full 2-second hold", () => {
+  it("Test 7: SosHoldButton ignores an accidental short tap and only triggers after a full 3-second hold", () => {
     vi.useFakeTimers();
     const onHoldComplete = vi.fn();
     renderWithI18n(
@@ -652,14 +674,113 @@ describe("Milestone 6: Family Safety (SOS, Check-ins, Place Events, Alerts)", ()
     expect(onHoldComplete).not.toHaveBeenCalled();
     expect(screen.getByTestId("sos-tap-hint")).toHaveTextContent(en["m6.sos.holdHint"]);
 
-    // Full 2-second intentional hold
+    // Full 3-second intentional hold
     fireEvent.pointerDown(btn, { button: 0, pointerType: "touch" });
     act(() => {
-      vi.advanceTimersByTime(SOS_HOLD_DURATION_MS + 50);
+      expect(SOS_HOLD_DURATION_MS).toBe(3000);
+      vi.advanceTimersByTime(2999);
+    });
+    expect(onHoldComplete).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(1);
     });
     expect(onHoldComplete).toHaveBeenCalledTimes(1);
   });
 
+  it("cancels SOS when a captured touch slides off or loses capture", () => {
+    vi.useFakeTimers();
+    const complete = vi.fn();
+    renderWithI18n(
+      <SosHoldButton activeSos={null} onHoldComplete={complete} onOpenActive={vi.fn()} />,
+    );
+    const button = screen.getByTestId("sos-hold-button");
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue({
+      ...button.getBoundingClientRect(),
+      left: 0,
+      top: 0,
+      right: 100,
+      bottom: 44,
+    });
+    for (const event of [
+      new MouseEvent("pointermove", { clientX: 110, clientY: 20, bubbles: true }),
+      new Event("lostpointercapture", { bubbles: true }),
+    ]) {
+      fireEvent.pointerDown(button, { pointerType: "touch", button: 0 });
+      act(() => vi.advanceTimersByTime(2900));
+      fireEvent(button, event);
+      act(() => vi.advanceTimersByTime(200));
+      expect(complete).not.toHaveBeenCalled();
+    }
+  });
+
+  it("practice allows a keyboard rehearsal without sending, calling or writing", () => {
+    vi.useFakeTimers();
+    const onSent = vi.fn();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network"));
+    try {
+      renderWithI18n(
+        <SosConfirmSheet
+          open
+          familyId="fam1"
+          onSent={onSent}
+          isSharingLocation={false}
+          onClose={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByTestId("sos-practice-btn"));
+      expect(screen.queryByTestId("sos-send-family-btn")).toBeNull();
+      expect(screen.queryByTestId("sos-call-112-link")).toBeNull();
+      const button = screen.getByTestId("sos-hold-button");
+      fireEvent.keyDown(button, { key: "Enter" });
+      fireEvent.keyDown(button, { key: "Escape" });
+      act(() => vi.advanceTimersByTime(3100));
+      expect(screen.getByTestId("practice-sos")).toHaveTextContent(en["m6.sos.practiceHint"]);
+      fireEvent.keyDown(button, { key: " " });
+      act(() => vi.advanceTimersByTime(3000));
+      expect(screen.getByTestId("practice-sos")).toHaveTextContent(en["m6.sos.rehearsed"]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(onSent).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+  it.each([0, 2])(
+    "discreet send omits the note and distinguishes acceptance from delivery for %i recipients",
+    async (recipientCount) => {
+      const send = vi.spyOn(safetyApi, "triggerSosApi").mockResolvedValue({
+        ok: true,
+        sosId: "sos1",
+        alertId: "a1",
+        sharedLocation: false,
+        recipientCount,
+      });
+      try {
+        const onSent = vi.fn();
+        renderWithI18n(
+          <SosConfirmSheet
+            open
+            familyId="fam1"
+            onSent={onSent}
+            isSharingLocation={false}
+            onClose={vi.fn()}
+          />,
+        );
+        fireEvent.change(screen.getByRole("textbox"), { target: { value: "Private" } });
+        fireEvent.click(screen.getByRole("checkbox"));
+        fireEvent.click(screen.getByTestId("sos-send-family-btn"));
+        expect(
+          await screen.findByText(
+            recipientCount ? en["m6.sos.activeSubtitle"] : en["m6.sos.empty"],
+          ),
+        ).toBeInTheDocument();
+        expect(send).toHaveBeenCalledWith("fam1", "");
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(onSent).not.toHaveBeenCalled();
+      } finally {
+        send.mockRestore();
+      }
+    },
+  );
   // 8. Offline: clear "Could not send — call 112" message; no silent failure
   it("Test 8: shows clear offline error with Call 112 link when SOS cannot be sent", async () => {
     Object.defineProperty(window.navigator, "onLine", {
