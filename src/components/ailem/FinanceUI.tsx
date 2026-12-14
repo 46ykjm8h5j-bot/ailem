@@ -17,21 +17,11 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { FinanceCategory } from "@/lib/sampleData";
+import { FINANCE_CATEGORIES, type FinanceCategory } from "@/features/money/financeModel";
 import { BottomSheet } from "./BottomSheet";
 import { Button, IconButton } from "./primitives";
 
-export const financeCategories: FinanceCategory[] = [
-  "housing",
-  "groceries",
-  "transport",
-  "restaurants",
-  "education",
-  "pets",
-  "entertainment",
-  "shopping",
-  "other",
-];
+export const financeCategories = FINANCE_CATEGORIES;
 export const financeIcons: Record<FinanceCategory, LucideIcon> = {
   housing: Building2,
   groceries: ShoppingBasket,
@@ -71,12 +61,23 @@ export function FinanceSample() {
     <span className="text-[10px] font-semibold text-muted-foreground">{t("sample.label")}</span>
   );
 }
-export function FinanceSection({ title, children }: { title: string; children: ReactNode }) {
+export function FinanceSection({
+  action,
+  title,
+  children,
+  preview = true,
+}: {
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+  preview?: boolean;
+}) {
   return (
     <section className="mt-8">
       <div className="mb-4 flex items-center justify-between gap-3">
         <h2 className="text-[18px] font-extrabold text-ink">{title}</h2>
-        <FinanceSample />
+        {preview && <FinanceSample />}
+        {action}
       </div>
       {children}
     </section>
@@ -84,10 +85,12 @@ export function FinanceSection({ title, children }: { title: string; children: R
 }
 export function FinanceSheet({
   title,
+  preview = true,
   onClose,
   children,
 }: {
   title: string;
+  preview?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -96,9 +99,9 @@ export function FinanceSheet({
     <BottomSheet open onClose={onClose} initial="full" label={title}>
       <div className="mb-5 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <FinanceSample />
+          {preview && <FinanceSample />}
           <h2 className="mt-1 break-words text-xl font-extrabold text-ink">{title}</h2>
-          <p className="mt-2 text-xs text-muted-foreground">{t("design.preview")}</p>
+          {preview && <p className="mt-2 text-xs text-muted-foreground">{t("design.preview")}</p>}
         </div>
         <IconButton icon={X} label={t("sheet.close")} onClick={onClose} className="shrink-0" />
       </div>
@@ -106,13 +109,14 @@ export function FinanceSheet({
     </BottomSheet>
   );
 }
-export type FinanceStatus = "onTrack" | "near" | "over" | "paid" | "dueSoon" | "overdue";
+export type FinanceStatus =
+  "onTrack" | "near" | "over" | "paid" | "dueSoon" | "overdue" | "upcoming";
 export function FinanceStatusChip({ status }: { status: FinanceStatus }) {
   const { t } = useT();
   const Icon =
     status === "onTrack" || status === "paid"
       ? CheckCircle2
-      : status === "near" || status === "dueSoon"
+      : status === "near" || status === "dueSoon" || status === "upcoming"
         ? Clock3
         : TriangleAlert;
   return (
@@ -159,5 +163,40 @@ export function FinanceSwitch({
         <span className="finance-switch-knob size-6 rounded-full bg-card shadow-soft" />
       </span>
     </Button>
+  );
+}
+
+export function FinanceCategoryPicker({
+  category,
+  setCategory,
+}: {
+  category: FinanceCategory;
+  setCategory: (value: FinanceCategory) => void;
+}) {
+  const { t } = useT();
+  return (
+    <fieldset>
+      <legend className="mb-2 text-xs font-semibold text-muted-foreground">
+        {t("fin.category")}
+      </legend>
+      <div className="flex flex-wrap gap-2">
+        {financeCategories.map((value) => (
+          <Button
+            key={value}
+            variant="soft"
+            icon={financeIcons[value]}
+            aria-pressed={category === value}
+            onClick={() => setCategory(value)}
+            className={cn(
+              "px-3 text-xs",
+              financeTones[value],
+              category === value && "ring-2 ring-forest",
+            )}
+          >
+            {t(`fin.${value}`)}
+          </Button>
+        ))}
+      </div>
+    </fieldset>
   );
 }

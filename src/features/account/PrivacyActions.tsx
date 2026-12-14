@@ -211,6 +211,7 @@ export function PrivacyActions() {
               <p>{t("data.erase")}</p>
               <p>{t("data.family")}</p>
               <p>{t("data.shared")}</p>
+              <p>{t("data.finance")}</p>
               <label className="flex min-h-11 items-center gap-3 font-semibold">
                 <input
                   className="size-5 shrink-0"

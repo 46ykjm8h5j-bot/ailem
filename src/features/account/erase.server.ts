@@ -6,7 +6,7 @@ import {
   type Firestore,
   type Transaction,
 } from "firebase-admin/firestore";
-import { rows } from "./data.server.ts";
+import { rows, financeRows } from "./data.server.ts";
 
 type Write = (tx: Transaction) => void;
 export type Commit = (apply: Write) => Promise<void>;
@@ -23,6 +23,36 @@ const subject = new Set(
 const authored = new Set(
   "invitations events tasks groceryLists groceryItems savedPlaces".split(" "),
 );
+
+export async function eraseFinance(
+  parent: DocumentReference,
+  commit: Commit,
+  sharedIds?: Set<string>,
+) {
+  const former = "former_" + randomUUID();
+  let changes: Write[] = [];
+  async function flush() {
+    const page = changes;
+    if (page.length)
+      await commit((tx) => {
+        for (const apply of page) apply(tx);
+      });
+    changes = [];
+  }
+  for await (const { row } of financeRows(parent)) {
+    if (!sharedIds) changes.push((tx) => tx.delete(row.ref));
+    else {
+      // Only the authenticated closure worker can unlink the former author.
+      // Do not touch amounts, versions, state, bill keys or the goal total.
+      const patch: DocumentData = {};
+      for (const key of ["createdBy", "voidedBy"])
+        if (sharedIds.has(row.get(key))) patch[key] = former;
+      if (Object.keys(patch).length) changes.push((tx) => tx.update(row.ref, patch));
+    }
+    if (changes.length === 200) await flush();
+  }
+  await flush();
+}
 
 // The family barrier blocks ordinary writes while each page is cleaned. Keep the
 // membership evidence and the barrier until the final atomic ownership change.
@@ -50,6 +80,7 @@ export async function eraseFamily(
   const removed = (list: string[]) => list.filter((id) => !ids.has(id));
   const strip = (map: DocumentData) =>
     Object.fromEntries(Object.entries(map).filter(([k]) => !ids.has(k)));
+  await eraseFinance(f, commit, last ? undefined : ids);
   const affected = new Set<string>();
   for await (const g of rows(col("guardians"))) {
     const d = g.data();

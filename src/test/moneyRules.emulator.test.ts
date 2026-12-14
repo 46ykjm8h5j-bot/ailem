@@ -424,6 +424,51 @@ describe.skipIf(!hasEmulator)("Milestone 5 Firestore Rules (Firebase Emulator)",
     await assertSucceeds(batch.commit());
   });
 
+  it.each(["gift", "chore_reward", "adjustment"] as const)(
+    "records an assigned guardian's %s with exactly one matching balance change",
+    async (type) => {
+      const uid = adultUid;
+      const post = (user: string, actor: string) => {
+        const db = authed(user),
+          batch = writeBatch(db);
+        batch.set(doc(db, root + "moneyLedger/testentry"), {
+          accountMemberId: child1MemberId,
+          createdBy: actor,
+          amountMinor: 101,
+          createdAt: serverTimestamp(),
+          bucket: "spend",
+          note: "",
+          type,
+          relatedRequestId: null,
+          reversalOf: null,
+        });
+        batch.update(doc(db, root + account), {
+          spendMinor: 2101,
+          lastLedgerIds: ["testentry"],
+          updatedAt: serverTimestamp(),
+        });
+        return batch.commit();
+      };
+      await assertFails(post("ordinary", "other"));
+      await assertFails(post(ownerUid, ownerMemberId));
+      await assertSucceeds(post(uid, adultMemberId));
+      await assertFails(post(uid, adultMemberId));
+      expect((await getDoc(doc(authed(child1Uid), root + account))).get("spendMinor")).toBe(2101);
+    },
+  );
+  it("limits youth goal changes to the child and assigned guardian", async () => {
+    const update = (user: string, n: number) =>
+      updateDoc(doc(authed(user), root + "savingsGoals/goal"), {
+        savedMinor: n,
+        updatedAt: serverTimestamp(),
+      });
+    await assertSucceeds(update(child1Uid, 23));
+    await assertFails(update("ordinary", 44));
+    await assertFails(update(ownerUid, 44));
+    await assertFails(update(child2Uid, 44));
+    await assertSucceeds(update(adultUid, 31));
+    await assertFails(update(adultUid, -1));
+  });
   it("denies forged or repeated ledger IDs even for the assigned guardian", async () => {
     const db = authed(adultUid);
     const entry = {

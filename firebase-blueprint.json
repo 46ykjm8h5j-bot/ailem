@@ -1,5 +1,458 @@
 {
   "entities": {
+    "FinanceDeparture": {
+      "title": "FinanceDeparture",
+      "description": "Server-cleared personal finance cleanup barrier, queued in the membership departure batch.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "familyId": { "type": "string" },
+        "memberId": { "type": "string" },
+        "requestedBy": { "type": "string" },
+        "requestedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "memberId", "requestedBy", "requestedAt"]
+    },
+    "FinanceGoalBalance": {
+      "title": "FinanceGoalBalance",
+      "description": "Derived per-goal progress, maintained only by paired contribution writes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "savedQepik": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "contributionId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+        },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["savedQepik", "contributionId", "version", "updatedAt"]
+    },
+    "FinanceTransaction": {
+      "title": "FinanceTransaction",
+      "description": "UUIDv4 for manual entries. Bill expenses use bill_{billId}_{YYYYMM} in the due month. goalId is reference metadata only. Void in place.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["personal", "family"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "amountQepik": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000000,
+          "description": "Manual AZN amount in qəpik."
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "description": "Local Gregorian calendar date, YYYY-MM-DD, years 0001 through 9999."
+        },
+        "monthKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+        },
+        "voided": {
+          "type": "boolean"
+        },
+        "voidedBy": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "voidedAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": ["income", "expense"]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "housing",
+            "groceries",
+            "transport",
+            "restaurants",
+            "education",
+            "pets",
+            "entertainment",
+            "shopping",
+            "other"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "billId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+        },
+        "goalId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+        }
+      },
+      "required": [
+        "scope",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "version",
+        "amountQepik",
+        "date",
+        "monthKey",
+        "voided",
+        "voidedBy",
+        "voidedAt",
+        "type",
+        "category",
+        "title"
+      ],
+      "oneOf": [
+        {
+          "not": {
+            "required": ["billId"]
+          }
+        },
+        {
+          "required": ["billId"],
+          "not": {
+            "required": ["goalId"]
+          },
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["expense"]
+            }
+          }
+        }
+      ]
+    },
+    "FinanceBudget": {
+      "title": "FinanceBudget",
+      "description": "One limit per category and month, keyed by {category}_{YYYY-MM}.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["personal", "family"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "housing",
+            "groceries",
+            "transport",
+            "restaurants",
+            "education",
+            "pets",
+            "entertainment",
+            "shopping",
+            "other"
+          ]
+        },
+        "monthKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+        },
+        "limitQepik": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000000,
+          "description": "Manual AZN amount in qəpik."
+        }
+      },
+      "required": [
+        "scope",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "version",
+        "category",
+        "monthKey",
+        "limitQepik"
+      ]
+    },
+    "FinanceBill": {
+      "title": "FinanceBill",
+      "description": "UUIDv4. First due date anchors recurrence. Archived in place. Paid state derives from the linked expense.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["personal", "family"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "amountQepik": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000000,
+          "description": "Manual AZN amount in qəpik."
+        },
+        "dueDate": {
+          "type": "string",
+          "format": "date",
+          "description": "Local Gregorian calendar date, YYYY-MM-DD, years 0001 through 9999."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "housing",
+            "groceries",
+            "transport",
+            "restaurants",
+            "education",
+            "pets",
+            "entertainment",
+            "shopping",
+            "other"
+          ]
+        },
+        "recurrence": {
+          "type": "string",
+          "enum": ["none", "monthly", "yearly"]
+        },
+        "archived": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scope",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "version",
+        "name",
+        "amountQepik",
+        "dueDate",
+        "category",
+        "recurrence",
+        "archived"
+      ]
+    },
+    "FinanceGoal": {
+      "title": "FinanceGoal",
+      "description": "UUIDv4. Closed in place. Separate from youth savings goals.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["personal", "family"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "targetQepik": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000000,
+          "description": "Manual AZN amount in qəpik."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "closed"]
+        }
+      },
+      "required": [
+        "scope",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "version",
+        "name",
+        "targetQepik",
+        "status"
+      ]
+    },
+    "FinanceContribution": {
+      "title": "FinanceContribution",
+      "description": "UUIDv4 per goal. Bookkeeping movements only. Never income or expenditure. Void in place.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["personal", "family"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "amountQepik": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000000,
+          "description": "Manual AZN amount in qəpik."
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "description": "Local Gregorian calendar date, YYYY-MM-DD, years 0001 through 9999."
+        },
+        "monthKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+        },
+        "voided": {
+          "type": "boolean"
+        },
+        "voidedBy": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "voidedAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["deposit", "withdrawal"]
+        }
+      },
+      "required": [
+        "scope",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "version",
+        "amountQepik",
+        "date",
+        "monthKey",
+        "voided",
+        "voidedBy",
+        "voidedAt",
+        "kind"
+      ]
+    },
     "UserProfile": {
       "title": "UserProfile",
       "description": "Private profile document for an authenticated user.",
@@ -1382,6 +1835,78 @@
     }
   },
   "firestore": {
+    "/financeDepartures/{userId}": {
+      "schema": { "$ref": "#/entities/FinanceDeparture" },
+      "description": "Prevents reuse of a departed member's private finance until paginated cleanup completes."
+    },
+    "/profiles/{userId}/financeGoalBalances/{goalId}": {
+      "schema": { "$ref": "#/entities/FinanceGoalBalance" },
+      "description": "Progress of the profile owner's personal goal."
+    },
+    "/families/{familyId}/financeGoalBalances/{goalId}": {
+      "schema": { "$ref": "#/entities/FinanceGoalBalance" },
+      "description": "Progress of a household goal, visible to active owners and adults."
+    },
+    "/profiles/{userId}/financeTransactions/{transactionId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceTransaction"
+      },
+      "description": "Personal, profile owner only. UUIDv4 for manual entries. Bill expenses use bill_{billId}_{YYYYMM} in the due month. goalId is reference metadata only. Void in place."
+    },
+    "/families/{familyId}/financeTransactions/{transactionId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceTransaction"
+      },
+      "description": "Family, active owner and adults only. UUIDv4 for manual entries. Bill expenses use bill_{billId}_{YYYYMM} in the due month. goalId is reference metadata only. Void in place."
+    },
+    "/profiles/{userId}/financeBudgets/{budgetId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceBudget"
+      },
+      "description": "Personal, profile owner only. One limit per category and month, keyed by {category}_{YYYY-MM}."
+    },
+    "/families/{familyId}/financeBudgets/{budgetId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceBudget"
+      },
+      "description": "Family, active owner and adults only. One limit per category and month, keyed by {category}_{YYYY-MM}."
+    },
+    "/profiles/{userId}/financeBills/{billId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceBill"
+      },
+      "description": "Personal, profile owner only. UUIDv4. First due date anchors recurrence. Archived in place. Paid state derives from the linked expense."
+    },
+    "/families/{familyId}/financeBills/{billId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceBill"
+      },
+      "description": "Family, active owner and adults only. UUIDv4. First due date anchors recurrence. Archived in place. Paid state derives from the linked expense."
+    },
+    "/profiles/{userId}/financeGoals/{goalId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceGoal"
+      },
+      "description": "Personal, profile owner only. UUIDv4. Closed in place. Separate from youth savings goals."
+    },
+    "/families/{familyId}/financeGoals/{goalId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceGoal"
+      },
+      "description": "Family, active owner and adults only. UUIDv4. Closed in place. Separate from youth savings goals."
+    },
+    "/profiles/{userId}/financeGoals/{goalId}/contributions/{contributionId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceContribution"
+      },
+      "description": "Personal, profile owner only. UUIDv4 per goal. Bookkeeping movements only. Never income or expenditure. Void in place."
+    },
+    "/families/{familyId}/financeGoals/{goalId}/contributions/{contributionId}": {
+      "schema": {
+        "$ref": "#/entities/FinanceContribution"
+      },
+      "description": "Family, active owner and adults only. UUIDv4 per goal. Bookkeeping movements only. Never income or expenditure. Void in place."
+    },
     "/profiles/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile keyed by Firebase Auth UID."

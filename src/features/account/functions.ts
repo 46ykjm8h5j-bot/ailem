@@ -558,6 +558,22 @@ export async function savePreferences(
   return { ok: true };
 }
 
+// Membership changes and the durable cleanup request are one atomic batch.
+// An unavailable worker leaves the barrier intact for resume-closures.mjs.
+async function runDepartureCleanup(user: User) {
+  try {
+    const token = await user.getIdToken();
+    await fetch("/api/account/lifecycle", {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ action: "finishDeparture" }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    /* The membership commit has succeeded. The server job remains queued. */
+  }
+}
 export async function actOnFamily(input: FamilyAction): Promise<AccountActionResult> {
   const parsed = actionInput.safeParse(input);
   if (!parsed.success) return { ok: false, error: "invalidName" };
@@ -994,6 +1010,12 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
       batch.update(memberRef, { status: "removed", updated_at: serverTimestamp() });
       const targetUid = memberSnap.data()["user_id"];
       if (typeof targetUid === "string" && targetUid) {
+        batch.set(doc(db, "financeDepartures", targetUid), {
+          familyId,
+          memberId: data.id,
+          requestedAt: serverTimestamp(),
+          requestedBy: uid,
+        });
         batch.delete(doc(db, "families", familyId, "memberByUid", targetUid));
       }
       batch.delete(doc(db, "families", familyId, "locationSettings", data.id));
@@ -1048,6 +1070,7 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
           `families/${familyId}/members/${data.id}`,
         );
       }
+      if (targetUid) await runDepartureCleanup(user);
       return { ok: true };
     }
 
@@ -1072,6 +1095,12 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
       batch.update(doc(db, "families", familyId, "members", memberId), {
         status: "removed",
         updated_at: serverTimestamp(),
+      });
+      batch.set(doc(db, "financeDepartures", uid), {
+        familyId,
+        memberId,
+        requestedAt: serverTimestamp(),
+        requestedBy: uid,
       });
       batch.delete(doc(db, "families", familyId, "memberByUid", uid));
       batch.delete(doc(db, "families", familyId, "locationSettings", memberId));
@@ -1111,6 +1140,7 @@ export async function actOnFamily(input: FamilyAction): Promise<AccountActionRes
           `families/${familyId}/members/${memberId}`,
         );
       }
+      await runDepartureCleanup(user);
       return { ok: true };
     }
 

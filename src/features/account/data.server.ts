@@ -33,6 +33,30 @@ export async function* memberships(db: Firestore, uid: string) {
   }
 }
 
+// One inventory for export, membership departure and account closure.
+// Goals are never removed before their nested movement pages.
+const financeFields = {
+  financeTransactions:
+    "type amountQepik category title note date monthKey billId goalId voided voidedAt",
+  financeBudgets: "category monthKey limitQepik",
+  financeBills: "name amountQepik dueDate category recurrence archived",
+  financeGoalBalances: "savedQepik contributionId",
+  financeGoals: "name targetQepik status",
+  contributions: "kind amountQepik date monthKey voided voidedAt",
+};
+export async function* financeRows(parent: DocumentReference) {
+  for (const key of Object.keys(financeFields) as (keyof typeof financeFields)[]) {
+    if (key === "contributions") continue;
+    for await (const row of rows(parent.collection(key))) {
+      if (key === "financeGoals") {
+        for await (const movement of rows(row.ref.collection("contributions")))
+          yield { key: "contributions", row: movement, goalId: row.id } as const;
+      }
+      yield { key, row, goalId: null } as const;
+    }
+  }
+}
+
 const times = " created_at updated_at createdAt updatedAt";
 function pick(data: DocumentData, fields: string) {
   const out: Record<string, unknown> = {};
@@ -88,10 +112,48 @@ export async function exportAccount(db: Firestore, user: UserRecord) {
   function add(name: string, d: DocumentData, fields: string) {
     (sections[name] ??= []).push(pick(d, fields));
   }
+  async function includeFinance(parent: DocumentReference, memberId?: string) {
+    for await (const { key, row, goalId } of financeRows(parent)) {
+      // A household balance combines other people's movements. Only the
+      // personal owner receives that derived record in a private export.
+      if (memberId && (key === "financeGoalBalances" || row.get("createdBy") !== memberId))
+        continue;
+      const section = key === "contributions" ? "financeContributions" : key;
+      add(
+        section,
+        {
+          ...row.data(),
+          recordId: row.id,
+          ...(goalId ? { goalId } : {}),
+          scope: memberId ? "family" : "personal",
+        },
+        financeFields[key] + " recordId goalId scope version",
+      );
+    }
+  }
+  const departure = db.collection("financeDepartures").doc(uid);
+  if (!(await departure.get()).exists) await includeFinance(profile);
   for await (const msg of rows(profile.collection("aylaMessages"))) {
     if (msg.get("role") === "user") add("aylaPrompts", msg.data(), "text");
   }
   for await (const { family, ids } of memberships(db, uid)) {
+    if (family.id === p["family_id"]) {
+      const index = await family.ref.collection("memberByUid").doc(uid).get();
+      const id = index.get("member_id");
+      if (
+        ids.has(id) &&
+        index.get("status") === "active" &&
+        ["owner", "adult"].includes(index.get("role"))
+      ) {
+        const active = await family.ref.collection("members").doc(id).get();
+        if (
+          active.get("status") === "active" &&
+          active.get("role") === index.get("role") &&
+          active.get("user_id") === uid
+        )
+          await includeFinance(family.ref, id);
+      }
+    }
     const scan = (key: string, parent: DocumentReference = family.ref) =>
       rows(parent.collection(key));
     for (const [key, fields] of Object.entries(authored)) {
@@ -135,7 +197,7 @@ export async function exportAccount(db: Firestore, user: UserRecord) {
     format: "AILEM 1",
     generatedAt: new Date().toISOString(),
     guide:
-      "Personal records grouped by type. Timestamps are UTC ISO 8601. Money is in integer minor units. Includes your own messages and prompts, not replies from others, AI-generated family summaries, shared contact lists, invitation codes, credentials or other members’ accounts. Empty groups may be absent.",
+      "Personal records grouped by type. Timestamps are UTC ISO 8601. Money is in integer minor units. Finance amounts are in AZN qəpik. Scope distinguishes personal records from your own entries in your current household. Goal movements are separate from expenses. Voided rows are excluded from totals. Includes your own messages and prompts, not replies from others, AI-generated family summaries, shared contact lists, invitation codes, credentials or other members’ accounts. Empty groups may be absent.",
     account: {
       email: user.email,
       displayName: user.displayName,

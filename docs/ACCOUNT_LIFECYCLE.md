@@ -57,3 +57,24 @@ Run `bun run test:lifecycle` with free local ports 8180 and 9198. It starts only
 ## Decisions before publication
 
 Confirm the operator identity, privacy contact, launch countries, applicable age and guardian procedures, international transfers, provider terms and data flows, user requests and complaints process, retention and backup erasure schedules including logs and closure markers. Review the automatic adult succession rule, ownerless recovery, financial and health record treatment, stored SOS locations and shared-text attribution. Verify real provider authentication, delivery of the download on supported devices, production-scale recovery and an independent privacy/security review before publication. This draft makes no compliance claims.
+
+## Task 008 Stage 4 · Manual Finance inventory and retention decision
+
+**Founder review required before release.** Personal finance belongs to one account. A household keeps its shared ledger when someone leaves, is removed or deletes their account so other members can still reconcile expenses and goals. This is a product decision. No legal obligation or retention period is assumed.
+
+The roots are `profiles/{uid}` for Personal and `families/{familyId}` for Family. Task 003 children's accounts and their lifecycle policy stay separate.
+
+| Collection under either root | Export | Departure and closure |
+|---|---|---|
+| `financeTransactions` | Type, integer amount, category, title, note, date, month, links and void state | Remove private entries including voids. Preserve household records and deterministic bill expense IDs. |
+| `financeBudgets` | Category, month and integer limit | Remove private limits. Preserve shared limits. |
+| `financeBills` | Name, amount, category, first due date, recurrence and archive state | Remove private schedules. Preserve shared schedules and archive state. |
+| `financeGoals` | Name, target and status | Remove private goals after their movements. Preserve shared goals. |
+| `financeGoals/{goalId}/contributions` | Goal reference, kind, amount, date, month and void state | Remove private movements. Keep shared deposits and withdrawals, including voids. |
+| `financeGoalBalances` | Personal total and last movement reference only | Remove private progress. Preserve shared progress without changing amounts. |
+
+The JSON file also includes scope, record ID, version and available timestamps. An active adult can export their own authored entries in their current household. Household aggregates, peers' entries and identifiers for other actors are excluded. The server pages through all records for export and deletion, independent of the 1,000-document interactive view limit. Personal records queued for departure cleanup are excluded. No bank, AI or payment service receives these records.
+
+Leaving or removing a linked member atomically removes membership access and writes `financeDepartures/{uid}` with family, member, requesting actor and server time. Only a real departure can queue the job. A pending marker blocks personal Finance even after rejoining. The app requests authenticated server cleanup via `finishDeparture` without supplying a target UID. The server checks the marker revision before every batch of up to 200 records, then removes the marker. A lost connection, unavailable Admin service or interruption leaves cleanup pending. Membership departure can succeed before physical deletion completes. The existing `scripts/resume-closures.mjs` operator runner also retries these jobs. A scheduled runner and monitoring must be arranged before rollout. Apply compatible rules, indexes, server and client together. Older clients cannot remove a linked member without the new marker.
+
+On a regular departure the member record becomes inactive. On account deletion the worker also replaces matching shared creator and voiding actor references with an unlinked identifier behind the family lock. The app displays “Former member” for inactive or missing authors. Stored amounts, entry dates, versions, void states, contribution links and household text remain. Titles and notes can still identify a person. Review this residual risk and the policy before publication. When the last linked account closes, the existing workspace deletion policy removes all six household collections, including nested movements. No new ongoing retention period applies to the cleanup marker.

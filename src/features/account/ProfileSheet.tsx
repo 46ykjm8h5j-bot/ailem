@@ -1055,6 +1055,7 @@ export function ProfileSheet({
         <h2 className="text-xl font-bold text-ink">
           {t(confirm?.kind === "leave" ? "acct.confirmLeave" : "acct.confirmRemove")}
         </h2>
+        <p className="mt-3 text-sm text-muted-foreground">{t("data.finance")}</p>
         <div className="mt-5 flex gap-3">
           <Button variant="soft" onClick={() => setConfirm(null)}>
             {t("acct.cancel")}

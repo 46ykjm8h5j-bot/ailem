@@ -34,7 +34,7 @@ import { useFamilyPings } from "@/features/location/useFamilyPings";
 import { RealAiScreen } from "@/features/ayla/RealAiScreen";
 import { AylaBoundary } from "@/features/ayla/AylaBoundary";
 import { fetchAylaYouthEnabled } from "@/features/ayla/chat";
-import { AdultMoneyScreen } from "@/features/money/AdultMoneyScreen";
+import { AccountFinance } from "@/features/money/AccountFinance";
 import { ChildMoneyScreen } from "@/features/money/ChildMoneyScreen";
 import { usePendingMoneyRequestsCount } from "@/features/money/api";
 import {
@@ -64,6 +64,7 @@ export function AccountApp() {
     [mapMounted, setMapMounted] = useState(false),
     [aiMounted, setAiMounted] = useState(false),
     [financeMounted, setFinanceMounted] = useState(false),
+    [guardianOpen, setGuardianOpen] = useState(false),
     [childMoneyOpen, setChildMoneyOpen] = useState(false),
     [mySpeedMps, setMySpeedMps] = useState<number | null>(null),
     [replyBusy, setReplyBusy] = useState(false),
@@ -361,6 +362,7 @@ export function AccountApp() {
               pendingMoneyCount={pendingMoneyCount}
               onOpenFinance={() => {
                 setFinanceMounted(true);
+                setGuardianOpen(true);
                 setTab("finance");
               }}
               onOpenChildMoney={() => setChildMoneyOpen(true)}
@@ -408,9 +410,18 @@ export function AccountApp() {
             )}
           </div>
           <div hidden={tab !== "finance"}>
-            {financeMounted && !youth && (
-              <AdultMoneyScreen
-                key={JSON.stringify([account.family?.id, account.membership?.id, financeIds])}
+            {financeMounted && isAdult && (
+              <AccountFinance
+                active={tab === "finance"}
+                guardianOpen={guardianOpen}
+                setGuardianOpen={setGuardianOpen}
+                key={JSON.stringify([
+                  account.profile.id,
+                  account.family?.id,
+                  account.membership?.id,
+                  account.membership?.role,
+                  financeIds,
+                ])}
                 childIds={financeIds}
                 account={account}
               />

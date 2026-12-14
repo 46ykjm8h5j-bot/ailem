@@ -10,10 +10,14 @@ if (process.env.FIRESTORE_EMULATOR_HOST !== "127.0.0.1:8080") {
 const suites = readdirSync("src/test")
   .filter((name) => name.endsWith(".emulator.test.ts"))
   .map((name) => "src/test/" + name);
-for (const feature of ["money", "messages", "safety", "profile", "location", "ayla"]) {
+for (const feature of ["money", "messages", "safety", "profile", "location", "ayla", "finance"]) {
   if (!suites.includes("src/test/" + feature + "Rules.emulator.test.ts")) {
     throw new Error("Missing Firestore security suite for " + feature);
   }
+}
+
+if (!suites.includes("src/test/financeQueries.emulator.test.ts")) {
+  throw new Error("Missing read-only Finance query security suite");
 }
 
 const result = spawnSync(

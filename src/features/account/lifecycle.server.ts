@@ -3,7 +3,7 @@ import { getApps, initializeApp, getAuth, getFirestore } from "./admin.server.ts
 import { type Auth } from "firebase-admin/auth";
 import { type Firestore, type Transaction } from "firebase-admin/firestore";
 import { memberships, exportAccount, rows } from "./data.server.ts";
-import { eraseFamily, type Commit } from "./erase.server.ts";
+import { eraseFinance, eraseFamily, type Commit } from "./erase.server.ts";
 
 type Services = { auth: Auth; db: Firestore };
 export function services(projectId: string, databaseId: string): Services {
@@ -48,6 +48,22 @@ async function begin(db: Firestore, uid: string, key: string) {
     tx.create(job, { pending: true, key });
     tx.create(receipt, { uid });
   });
+}
+
+// The rules create this job atomically with departure. Only this worker can
+// clear it. Compare update times so a delayed retry cannot touch new records.
+export async function finishDeparture(db: Firestore, uid: string) {
+  const job = db.collection("financeDepartures").doc(uid);
+  const revision = (await job.get()).updateTime;
+  if (!revision) return;
+  const commit: Commit = async (apply) =>
+    db.runTransaction(async (tx) => {
+      const current = await tx.get(job);
+      if (!current.updateTime?.isEqual(revision)) throw locked();
+      apply(tx);
+    });
+  await eraseFinance(db.collection("profiles").doc(uid), commit);
+  await commit((tx) => tx.delete(job));
 }
 
 // Each commit checks the lease so a slow, superseded worker cannot replay
@@ -98,9 +114,11 @@ export async function resume({ db, auth }: Services, uid: string) {
       });
     }
     const profile = db.collection("profiles").doc(uid);
+    await eraseFinance(profile, commit);
     for await (const msg of rows(profile.collection("aylaMessages")))
       await commit((tx) => tx.delete(msg.ref));
     await commit((tx) => {
+      tx.delete(db.collection("financeDepartures").doc(uid));
       tx.delete(profile);
       tx.delete(db.collection("user_preferences").doc(uid));
     });
@@ -136,12 +154,16 @@ export async function lifecycleRequest(req: Request, configure: () => Services) 
     const body = await req.json();
     const { action, receipt } = body;
     if (
-      !["export", "delete", "resume"].includes(action) ||
+      !["export", "delete", "resume", "finishDeparture"].includes(action) ||
       Object.keys(body).some((k) => !["action", "receipt"].includes(k))
     )
       return reply({}, 400);
     const { db, auth } = configure();
-    if (action !== "export" && (typeof receipt !== "string" || !/^[0-9a-f-]{36}$/.test(receipt)))
+    if (
+      action !== "export" &&
+      action !== "finishDeparture" &&
+      (typeof receipt !== "string" || !/^[0-9a-f-]{36}$/.test(receipt))
+    )
       return reply({}, 400);
     if (action === "resume") {
       const record = await db.collection("closureReceipts").doc(digest(receipt)).get();
@@ -157,6 +179,15 @@ export async function lifecycleRequest(req: Request, configure: () => Services) 
     if (!user.emailVerified || user.disabled) return reply({}, 403);
     const job = db.collection("accountClosures").doc(user.uid);
     if ((await job.get()).exists) return reply({}, 403);
+    if (action === "finishDeparture") {
+      // No target accepted from the caller. Only existing, rule-authorized
+      // departures requested by this account may be completed.
+      for await (const marker of rows(
+        db.collection("financeDepartures").where("requestedBy", "==", user.uid),
+      ))
+        await finishDeparture(db, marker.id);
+      return reply({ complete: true });
+    }
     if (action === "export") {
       const data = await exportAccount(db, user);
       if ((await job.get()).exists) return reply({}, 403);

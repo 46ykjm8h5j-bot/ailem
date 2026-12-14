@@ -1620,6 +1620,235 @@ service cloud.firestore {
         && getAfter(memberIndexPath(familyId, uid)).data.status == 'active';
     }
 
+    // Manual AZN records only. These matches never include youth money collections.
+    // Each wildcard root is restricted to the two named paths by financeAccess.
+    function financeFamily(root, parent) {
+      return root == 'families' ? parent
+        : get(/databases/$(database)/documents/profiles/$(parent)).data.family_id;
+    }
+
+    function financeMember(f) {
+      let m = get(memberDocPath(f, myMemberId(f))).data;
+      return m.status == 'active' && m.user_id == request.auth.uid && m.role == memberRole(f);
+    }
+
+    // A linked member cannot depart without queuing private finance cleanup.
+    // Clients cannot read or release the barrier. A later departure may renew it.
+    function departurePath(uid) {
+      return /databases/$(database)/documents/financeDepartures/$(uid);
+    }
+
+    function queuedDeparture(f, uid, member) {
+      let job = getAfter(departurePath(uid)).data;
+      return job.requestedAt == request.time && job.familyId == f && job.memberId == member;
+    }
+
+    function validDeparture(uid, d) {
+      let f = d.familyId;
+      let prior = get(memberIndexPath(f, uid)).data;
+      let m = memberDocPath(f, d.memberId);
+      return hasNoExtraKeys(['familyId', 'memberId', 'requestedAt', 'requestedBy'])
+        && isValidId(uid) && isValidId(d.memberId) && isFamilyMember(f)
+        && d.requestedBy == request.auth.uid && d.requestedAt == request.time
+        && (uid == request.auth.uid || isFamilyOwner(f))
+        && get(/databases/$(database)/documents/profiles/$(uid)).data.family_id == f
+        && prior.status == 'active' && prior.member_id == d.memberId && prior.role != 'owner'
+        && get(m).data.user_id == uid && get(m).data.status == 'active'
+        && getAfter(m).data.status == 'removed' && !existsAfter(memberIndexPath(f, uid));
+    }
+
+    match /financeDepartures/{uid} {
+      allow create, update: if isVerifiedUser() && validDeparture(uid, request.resource.data);
+    }
+
+    function financeAccess(root, parent) {
+      return ((root == 'profiles' && isOwner(parent) && !exists(departurePath(parent))
+          && isFamilyMember(financeFamily(root, parent)))
+        || (root == 'families' && isFamilyAdult(parent)))
+        && financeMember(financeFamily(root, parent));
+    }
+
+    function financeEditor(root, parent) {
+      return root == 'profiles' || memberRole(parent) == 'owner'
+        || resource.data.createdBy == myMemberId(parent);
+    }
+
+    function financeAudit(root, parent) {
+      let d = request.resource.data;
+      let f = financeFamily(root, parent);
+      return d.scope == (root == 'profiles' ? 'personal' : 'family')
+        && d.updatedAt == request.time && d.version is int
+        && (resource == null
+          ? (d.createdBy == myMemberId(f) && d.createdAt == request.time && d.version == 1)
+          : (financeEditor(root, parent) && unchangedFields(['createdBy', 'createdAt', 'scope'])
+            && d.version == resource.data.version + 1));
+    }
+
+    // Preserve the last actor and time for both void and restore transitions.
+    function financeVoid(root, parent) {
+      let d = request.resource.data;
+      return d.voided is bool && (resource == null
+        ? (!d.voided && d.voidedBy == null && d.voidedAt == null)
+        : (d.voided == resource.data.voided
+          ? unchangedFields(['voidedBy', 'voidedAt'])
+          : (d.voidedBy == myMemberId(financeFamily(root, parent)) && d.voidedAt == request.time)));
+    }
+
+    function financeUUID(id) {
+      return id is string && id.matches('^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$');
+    }
+
+    function financeAmount(n) {
+      return n is int && n >= 1 && n <= 10000000000;
+    }
+
+    function financeCategory(c) {
+      return c in ['housing', 'groceries', 'transport', 'restaurants', 'education',
+        'pets', 'entertainment', 'shopping', 'other'];
+    }
+
+    function financeMonth(m) {
+      return m is string && m.matches('^[0-9]{4}-(0[1-9]|1[0-2])$') && m[0:4] != '0000';
+    }
+
+    function financeFebruary(year) {
+      return year % 400 == 0 || (year % 4 == 0 && year % 100 != 0) ? 29 : 28;
+    }
+
+    function financeDate(day) {
+      return day is string && day.matches('^[0-9]{4}-[0-9]{2}-(0[1-9]|[12][0-9]|3[01])$')
+        && financeMonth(day[0:7])
+        && int(day[8:10]) <= (day[5:7] == '02' ? financeFebruary(int(day[0:4]))
+          : (day[5:7] in ['04','06','09','11'] ? 30 : 31));
+    }
+
+    function financeOccurrence(root, parent, id, d) {
+      let bill = get(/databases/$(database)/documents/$(root)/$(parent)/financeBills/$(d.billId)).data;
+      return d.type == 'expense' && !('goalId' in d)
+        && id == 'bill_' + d.billId + '_' + d.date[0:4] + d.date[5:7]
+        && (resource != null || (!bill.archived && d.monthKey >= bill.dueDate[0:7]
+          && (bill.recurrence == 'monthly'
+            || (bill.recurrence == 'yearly' && d.date[5:7] == bill.dueDate[5:7])
+            || d.monthKey == bill.dueDate[0:7])));
+    }
+
+    function financeTransaction(root, parent, id, d) {
+      return hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt','version',
+          'type','amountQepik','category','title','note','date','monthKey',
+          'voided','voidedBy','voidedAt','billId','goalId'])
+        && d.type in ['income','expense'] && financeAmount(d.amountQepik)
+        && financeCategory(d.category) && isReqString(d.title, 1, 80)
+        && isReqString(d.get('note',''), 0, 300)
+        && financeDate(d.date) && d.monthKey == d.date[0:7]
+        && financeVoid(root, parent)
+        && ('billId' in d
+          ? (financeUUID(d.billId) && financeOccurrence(root, parent, id, d))
+          : (financeUUID(id) && (!('goalId' in d) || (financeUUID(d.goalId)
+            && exists(/databases/$(database)/documents/$(root)/$(parent)/financeGoals/$(d.goalId))))));
+    }
+
+    function financeBudget(id, d) {
+      return hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt','version',
+          'category','monthKey','limitQepik'])
+        && financeCategory(d.category) && financeMonth(d.monthKey)
+        && id == d.category + '_' + d.monthKey && financeAmount(d.limitQepik);
+    }
+
+    function financeBill(id, d) {
+      return financeUUID(id) && hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt',
+          'version','name','amountQepik','dueDate','category','recurrence','archived'])
+        && isReqString(d.name, 1, 80) && financeAmount(d.amountQepik) && financeDate(d.dueDate)
+        && financeCategory(d.category) && d.recurrence in ['none','monthly','yearly']
+        && d.archived is bool && (resource != null || !d.archived);
+    }
+
+    function financeGoal(id, d) {
+      return financeUUID(id) && hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt',
+          'version','name','targetQepik','status'])
+        && isReqString(d.name, 1, 80) && financeAmount(d.targetQepik)
+        && (d.status == 'active' || (resource != null && d.status == 'closed'));
+    }
+
+    // One current progress document per goal, never a cash account. Both
+    // sides must change together. No goal history scan or client-only total.
+    function financeMovement(row) {
+      return row.voided ? 0 : (row.kind == 'deposit' ? row.amountQepik : -row.amountQepik);
+    }
+
+    function financePairedProgress(root, parent, goal, id) {
+      let p = /databases/$(database)/documents/$(root)/$(parent)/financeGoalBalances/$(goal);
+      let after = getAfter(p).data;
+      return after.updatedAt == request.time && after.contributionId == id
+        && after.version == (exists(p) ? get(p).data.version + 1 : 1);
+    }
+
+    function financeProgress(root, parent, goal, d) {
+      let p = /databases/$(database)/documents/$(root)/$(parent)/financeGoals/$(goal)/contributions/$(d.contributionId);
+      let after = getAfter(p).data;
+      let before = exists(p) ? financeMovement(get(p).data) : 0;
+      let saved = resource == null ? 0 : resource.data.savedQepik;
+      return hasNoExtraKeys(['savedQepik','contributionId','version','updatedAt'])
+        && d.updatedAt == request.time && after.updatedAt == request.time
+        && after.version == (exists(p) ? get(p).data.version + 1 : 1)
+        && d.version is int && d.version == (resource == null ? 1 : resource.data.version + 1)
+        && d.savedQepik is int && d.savedQepik >= 0 && d.savedQepik <= 9007199254740991
+        && d.savedQepik == saved + (financeMovement(after) - before);
+    }
+
+    match /{root}/{parent}/financeGoalBalances/{goal} {
+      allow get: if financeAccess(root, parent) && financeUUID(goal);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeUUID(goal)
+        && financeUUID(request.resource.data.contributionId)
+        && financeProgress(root, parent, goal, request.resource.data);
+    }
+
+    function financeContribution(root, parent, goal, id, d) {
+      return financeUUID(goal) && financeUUID(id)
+        && hasNoExtraKeys(['scope','createdBy','createdAt','updatedAt','version',
+          'amountQepik','kind','date','monthKey','voided','voidedBy','voidedAt'])
+        && financeAmount(d.amountQepik) && d.kind in ['deposit','withdrawal']
+        && financeDate(d.date) && d.monthKey == d.date[0:7] && financeVoid(root, parent)
+        && get(/databases/$(database)/documents/$(root)/$(parent)/financeGoals/$(goal)).data.status == 'active';
+    }
+
+    match /{root}/{parent}/financeTransactions/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeTransaction(root, parent, id, request.resource.data);
+    }
+
+    match /{root}/{parent}/financeBudgets/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeBudget(id, request.resource.data);
+      allow delete: if financeAccess(root, parent) && financeEditor(root, parent);
+    }
+
+    match /{root}/{parent}/financeBills/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeBill(id, request.resource.data);
+    }
+
+    match /{root}/{parent}/financeGoals/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeGoal(id, request.resource.data);
+    }
+
+    match /{root}/{parent}/financeGoals/{goal}/contributions/{id} {
+      allow get: if financeAccess(root, parent);
+      allow list: if financeAccess(root, parent) && request.query.limit <= 1000;
+      allow create, update: if financeAccess(root, parent) && financeAudit(root, parent)
+        && financeContribution(root, parent, goal, id, request.resource.data)
+        && financePairedProgress(root, parent, goal, id);
+    }
+
     // =========================================================================
     // 1. Private User Profiles & Preferences (Strict Owner-Only PII)
     // =========================================================================
@@ -1813,7 +2042,8 @@ service cloud.firestore {
         allow delete: if isFamilyMember(familyId)
           && isValidId(userId)
           && resource.data.role != 'owner'
-          && (isOwner(userId) || isFamilyOwner(familyId));
+          && (isOwner(userId) || isFamilyOwner(familyId))
+          && queuedDeparture(familyId, userId, resource.data.member_id);
       }
 
       // -----------------------------------------------------------------------
@@ -1903,6 +2133,8 @@ service cloud.firestore {
             || (
               isFamilyOwner(familyId)
               && resource.data.role != 'owner'
+              && (resource.data.get('user_id', null) == null
+                || queuedDeparture(familyId, resource.data.user_id, memberId))
               && unchangedFields(['role'])
               && onlyChangedFields(['status', 'updated_at'])
               && request.resource.data.status == 'removed'
@@ -1912,6 +2144,7 @@ service cloud.firestore {
               isFamilyMember(familyId)
               && resource.data.user_id == request.auth.uid
               && resource.data.role != 'owner'
+              && queuedDeparture(familyId, request.auth.uid, memberId)
               && unchangedFields(['role'])
               && onlyChangedFields(['status', 'updated_at'])
               && request.resource.data.status == 'removed'

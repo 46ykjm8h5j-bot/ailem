@@ -33,6 +33,7 @@ function Privacy() {
         <p>{t("data.erase")}</p>
         <p>{t("data.family")}</p>
         <p>{t("data.shared")}</p>
+        <p>{t("data.finance")}</p>
         <p>{t("data.retention")}</p>
       </article>
     </AccountFrame>

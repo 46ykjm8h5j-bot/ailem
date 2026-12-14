@@ -353,3 +353,127 @@ test("previous memberships and a concurrent valid stale bootstrap are covered by
   assert.equal((await f("members/currentmember").get()).exists, false);
   assert.equal((await bootstrap("leaver")).status, 403);
 });
+
+const manualKinds = [
+  "financeTransactions",
+  "financeBudgets",
+  "financeBills",
+  "financeGoals",
+  "financeGoalBalances",
+  "financeGoals/g/contributions",
+];
+async function manualFixture(id, who, n = 1) {
+  const root = doc(id),
+    writer = db.bulkWriter();
+  const fields = {
+    createdBy: who,
+    createdAt: new Date(),
+    version: 1,
+    token: "OMIT",
+    amountQepik: 121,
+    savedQepik: n * 121,
+    monthKey: "2027-01",
+    name: "Books",
+    title: "Bus",
+    note: "Ticket",
+    voided: false,
+  };
+  for (const name of manualKinds) {
+    const count = name === "financeTransactions" || name.endsWith("/contributions") ? n : 1;
+    for (let i = 0; i < count; i++)
+      writer.set(root.collection(name).doc(i ? "g" + i : "g"), fields);
+  }
+  await writer.close();
+}
+async function emptyFinance(id) {
+  for (const key of manualKinds) assert.equal((await doc(id).collection(key).get()).size, 0, key);
+}
+test("finance export pages private movements and restricts shared records to the active adult author; closure keeps household integrity", async () => {
+  const token = await user("manualOwner"),
+    peer = await user("manualPeer");
+  const f = await seed("manual", [
+    ["manualOwner", "owner", "manualOwner"],
+    ["manualPeer", "adult", "p"],
+  ]);
+  await manualFixture("profiles/manualOwner", "manualOwner", 211);
+  await manualFixture("families/manual", "manualOwner");
+  await f("financeTransactions/secret").set({
+    createdBy: "p",
+    amountQepik: 987,
+    voidedBy: "manualOwner",
+    note: "OMIT",
+  });
+  await f("financeGoals/g/contributions/peer").set({
+    createdBy: "p",
+    amountQepik: 987,
+    note: "OMIT",
+  });
+  const response = await api(token, "export");
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.sections.financeTransactions.length, 212);
+  assert.equal(data.sections.financeContributions.length, 212);
+  assert.equal(data.sections.financeGoalBalances.length, 1);
+  assert.equal(data.sections.financeContributions[0].goalId, "g");
+  for (const name of ["financeGoals", "financeBills", "financeBudgets"])
+    assert.equal(data.sections[name].length, 2);
+  assert.ok(!JSON.stringify(data).includes("OMIT"));
+  assert.equal((await api(token, "delete", randomUUID())).status, 200);
+  await emptyFinance("profiles/manualOwner");
+  for (const kind of manualKinds)
+    assert.equal((await f(kind + "/g").get()).get("amountQepik"), 121);
+  assert.match((await f("financeTransactions/g").get()).get("createdBy"), /^former_/);
+  const kept = await f("financeTransactions/secret").get();
+  assert.equal(kept.get("createdBy"), "p");
+  assert.match(kept.get("voidedBy"), /^former_/);
+  assert.equal((await f("financeGoals/g/contributions/peer").get()).get("amountQepik"), 987);
+  assert.equal((await api(peer, "delete", randomUUID())).status, 200);
+  await emptyFinance("families/manual");
+});
+test("queued departure clears only private finance, survives interruption and ignores other callers", async () => {
+  const token = await user("departing"),
+    stranger = await user("separate");
+  const f = await seed("departure", [
+    ["separate", "owner", "o"],
+    ["departing", "adult", "a"],
+  ]);
+  const marker = doc("financeDepartures/departing");
+  await manualFixture("profiles/departing", "a", 105);
+  await manualFixture("families/departure", "a");
+  await f("members/a").update({ status: "removed" });
+  await f("memberByUid/departing").delete();
+  await marker.set({
+    familyId: "departure",
+    memberId: "a",
+    requestedBy: "departing",
+    requestedAt: new Date(),
+  });
+  assert.equal(
+    (await api(stranger, "finishDeparture", undefined, { uid: "departing" })).status,
+    400,
+  );
+  assert.equal((await api(stranger, "finishDeparture")).status, 200);
+  assert.ok((await marker.get()).exists);
+  const before = await (await api(token, "export")).json();
+  assert.equal(before.sections.financeTransactions, undefined);
+  const original = db.runTransaction;
+  let calls = 0;
+  try {
+    db.runTransaction = function (...args) {
+      if (++calls === 2) throw Error("interrupt");
+      return original.apply(this, args);
+    };
+    assert.equal((await api(token, "finishDeparture")).status, 503);
+  } finally {
+    db.runTransaction = original;
+  }
+  assert.ok((await marker.get()).exists);
+  assert.equal((await api(token, "finishDeparture")).status, 200);
+  await emptyFinance("profiles/departing");
+  assert.equal((await marker.get()).exists, false);
+  assert.ok((await doc("profiles/departing").get()).exists);
+  assert.equal((await f("financeTransactions/g").get()).get("amountQepik"), 121);
+  await doc("profiles/departing/financeTransactions/new").set({ createdBy: "new" });
+  assert.equal((await api(token, "finishDeparture")).status, 200);
+  assert.ok((await doc("profiles/departing/financeTransactions/new").get()).exists);
+});
