@@ -1,5 +1,29 @@
 import type { Dict } from "./en";
 export const az: Dict = {
+  "data.draft":
+    "Yalnız yerli layihə · Dərcə hazır deyil. Operator, məxfilik əlaqəsi, ölkələr və yaş qaydaları, beynəlxalq ötürmələr, saxlama və ehtiyat nüsxə müddətləri, hüquqların icrası dəqiqləşdirilməlidir.",
+  "data.collection":
+    "Google ilə giriş və Firebase Authentication hesabınızı tanıyır. İstifadə etdiyiniz funksiyalara görə Cloud Firestore profilinizi, şəkillərinizi, ailə rollarını, təqvimi, siyahıları, söhbətləri, uşaqların maliyyə qeydlərini, məkan tarixçəsini və təcili məlumatları saxlayır. Cihaz şəkilləri və ayarları yadda saxlaya bilər.",
+  "data.providers":
+    "Ayla sorğuları, müvafiq ailə məlumatlarını və səsi server vasitəsilə Google Gemini-yə göndərə bilər. MapLibre Stadia Maps xəritələrini göstərir. Stadia məkan axtarışını və koordinatlardan ünvanın tapılmasını da emal edir.",
+  "data.sharing":
+    "Ailə görünürlüğü, şəxsi söhbətlər və təyin edilmiş qəyyum icazələri paylaşmanı idarə edir. Uşağın məkanı üçün təsdiqlənmiş qəyyum və razılıq lazımdır. SOS koordinatsız işləyir. İcazə verilən yetkinin son məkanı paylaşma dayandıqdan sonra göndərilmiş SOS-da qala bilər.",
+  "data.export":
+    "Hesab ayarlarından şəxsi JSON faylını endirin. Buraya profiliniz, mesajlarınız, varsa məkan və maliyyə qeydləriniz daxildir. Başqalarının cavabları və giriş sirləri daxil deyil. Faylı qoruyun.",
+  "data.erase":
+    "Hesabı silmək geri dönməzdir. Girişiniz, profiliniz, məkan paylaşmanız, şəkilləriniz, şəxsi tarixçəniz, yazılarınız, mesajlarınız və planlarınız silinəcək. Qəyyum əlaqələri bitəcək. Əvvəlcə məlumatlarınızı endirin.",
+  "data.family":
+    "Sahibsinizsə, üzv identifikatoruna görə ilk uyğun aktiv yetkin yeni qəyyum hüquqları almadan sahib olacaq. Yoxdursa, ailə sahibsiz qalacaq. Son hesab silindikdə ailə sahəsi bağlanır. Təmizləmə zamanı ailənin girişi dayana bilər.",
+  "data.shared":
+    "Başqalarının hesabları, mesajları və balansları qalır. Onların maliyyə qeydlərində məbləğlər şəxsiyyətiniz və qeydləriniz olmadan qalır. Başqalarının yazdığı istinadlar və endirdiyi nüsxələr qala bilər.",
+  "data.agree": "Başa düşürəm və hesabımı həmişəlik silmək istəyirəm.",
+  "data.verify": "Google ilə təsdiqlə və sil",
+  "data.wait": "İcra olunur…",
+  "data.pending": "Tamamlanma təsdiqlənməyib. Burada yoxlayın və ya silməyə davam edin.",
+  "data.failed": "Sorğu təsdiqlənmədi. Yenidən cəhd edin.",
+  "data.done": "Hesab silindi.",
+  "data.retention":
+    "Köhnə sessiyaların məlumatları bərpa etməməsi üçün bloklanmış hesabın identifikatoru və tamamlanma üçün qəbzin heşi saxlanılır. Bunların, jurnalların, provayder nüsxələrinin və ehtiyat nüsxələrin saxlanması və silinməsi dəqiqləşdirilməyib. Google hesabınız silinmir.",
   "m2.tasks": "Tapşırıqlar",
   "m2.groceries": "Alış-veriş",
   "m2.mine": "Mənim",

@@ -8,7 +8,6 @@ import {
   Bell,
   Cake,
   ChevronRight,
-  Download,
   Globe,
   HelpCircle,
   Info,
@@ -16,14 +15,13 @@ import {
   LogOut,
   Palette,
   Phone,
-  Shield,
   ShieldCheck,
-  Trash2,
   User,
   Users,
   X,
 } from "lucide-react";
 import { auth } from "@/integrations/firebase/firebase";
+import { PrivacyActions } from "./PrivacyActions";
 import { BottomSheet } from "@/components/ailem/BottomSheet";
 import { Button, IconButton } from "@/components/ailem/primitives";
 import { AppearanceSheet } from "@/features/profile/AppearanceSheet";
@@ -716,62 +714,7 @@ export function ProfileSheet({
               </div>
             </div>
 
-            {/* 4. Privacy & Data Group (all explicitly DISABLED with Coming soon) */}
-            <div className="flex flex-col gap-2">
-              <h3 className="px-2 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                {t("profile.section.privacy")}
-              </h3>
-              <div className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-3xl bg-surface shadow-soft">
-                {[
-                  {
-                    id: "download",
-                    icon: Download,
-                    label: t("profile.row.downloadData"),
-                    danger: false,
-                  },
-                  {
-                    id: "policy",
-                    icon: Shield,
-                    label: t("profile.row.privacyPolicy"),
-                    danger: false,
-                  },
-                  {
-                    id: "delete",
-                    icon: Trash2,
-                    label: t("profile.row.deleteAccount"),
-                    danger: true,
-                  },
-                ].map(({ id, icon: Icon, label, danger }) => (
-                  <div
-                    key={id}
-                    aria-disabled="true"
-                    data-testid={`real-profile-disabled-${id}`}
-                    className="flex min-h-[56px] w-full cursor-not-allowed select-none items-center justify-between px-4 py-2 text-muted-foreground opacity-65"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div
-                        className={cn(
-                          "flex size-10 shrink-0 items-center justify-center rounded-2xl",
-                          danger
-                            ? "bg-destructive/10 text-destructive/50"
-                            : "bg-muted/20 text-muted-foreground",
-                        )}
-                      >
-                        <Icon className="size-5" aria-hidden />
-                      </div>
-                      <span
-                        className={cn("text-[15px] font-medium", danger && "text-destructive/60")}
-                      >
-                        {label}
-                      </span>
-                    </div>
-                    <span className="rounded-full bg-surface-strong px-2.5 py-0.5 text-[10px] font-bold text-muted-foreground">
-                      {t("profile.tag.comingSoon")}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <PrivacyActions />
 
             {/* 5. About & Log out */}
             <div className="flex flex-col gap-2">

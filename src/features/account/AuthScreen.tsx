@@ -1,3 +1,4 @@
+import { ClosureStatus } from "./PrivacyActions";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { GoogleAuthProvider, signInWithPopup } from "firebase/auth";
@@ -34,6 +35,7 @@ export function AuthScreen() {
         const provider = new GoogleAuthProvider();
         provider.setCustomParameters({ prompt: "select_account" });
         const result = await signInWithPopup(auth, provider);
+        sessionStorage.removeItem("ailem.closure.done");
         await ensureUserBootstrap(result.user, lang);
         const account = await queryClient.fetchQuery(accountQuery);
         await navigate({ to: account.family ? "/app" : "/family", replace: true });
@@ -78,6 +80,13 @@ export function AuthScreen() {
           >
             {t("ob.demo")}
           </Button>
+          <a
+            className="flex min-h-11 items-center justify-center text-sm font-medium text-forest underline"
+            href="/privacy"
+          >
+            {t("profile.row.privacyPolicy")}
+          </a>
+          <ClosureStatus />
           <Feedback error={op.error} message={op.message} />
         </div>
       </div>

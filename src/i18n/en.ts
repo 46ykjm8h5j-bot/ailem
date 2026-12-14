@@ -1,4 +1,28 @@
 export const en = {
+  "data.draft":
+    "Local draft only · Not ready for publication. Missing operator identity, privacy contact, applicable countries and age rules, international transfers, data retention and backup schedules, and rights procedures.",
+  "data.collection":
+    "Google sign-in and Firebase Authentication identify your account. Cloud Firestore holds your profile, photos, family roles, calendar, lists, chats, children’s money records, location history and emergency information as you use those features. This device may cache photos and settings.",
+  "data.providers":
+    "Ayla can send prompts, relevant family context and voice input to Google Gemini through the server. MapLibre displays Stadia Maps tiles. Stadia also handles place searches and reverse geocoding, which may include coordinates.",
+  "data.sharing":
+    "Family visibility, direct conversations and assigned guardian permissions control sharing. Youth location requires a verified guardian and consent. SOS can work without coordinates. An authorized adult’s recent location can remain in a sent SOS after live sharing stops.",
+  "data.export":
+    "Download a private JSON file from account settings. It contains your profile and selected personal records, including your messages, location and money where available. Other people’s replies and sign-in secrets are excluded. Protect this file.",
+  "data.erase":
+    "Deleting your account is permanent. Your sign-in, profile, location sharing, photos, private history and authored posts, messages and plans will be removed. Guardian links end. Download your data first.",
+  "data.family":
+    "If you are the owner, the first eligible active adult in member ID order becomes owner without new guardian permissions. Otherwise the family stays without an owner. The last account closes the workspace. Family access may pause during cleanup.",
+  "data.shared":
+    "Other people keep their accounts, messages and balances. Entries on their ledger keep amounts without your identity or notes. Mentions written by others and their downloads can remain.",
+  "data.agree": "I understand and want to permanently delete my account.",
+  "data.verify": "Verify with Google and delete",
+  "data.wait": "Working…",
+  "data.pending": "Completion has not been confirmed. Check or resume cleanup here.",
+  "data.failed": "The request could not be confirmed. Please retry.",
+  "data.done": "Account deletion completed.",
+  "data.retention":
+    "A minimal blocked account ID prevents old sessions from recreating data. A hashed receipt records completion. Retention and cleanup of these records, logs, provider copies and backups remain undecided. This does not delete your Google account.",
   "m2.tasks": "Tasks",
   "m2.groceries": "Groceries",
   "m2.mine": "Mine",

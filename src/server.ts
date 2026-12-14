@@ -1,3 +1,4 @@
+import firebaseConfig from "../firebase-applet-config.json";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import {
@@ -78,6 +79,10 @@ export default {
           status: 200,
           headers: { "content-type": "text/plain; charset=utf-8" },
         });
+      }
+      if (url.pathname === "/api/account/lifecycle") {
+        const { lifecycleRequest, services } = await import("./features/account/lifecycle.server");
+        return lifecycleRequest(request, () => services(firebaseConfig.projectId, firebaseConfig.firestoreDatabaseId));
       }
       if (url.pathname === "/api/ayla/config") {
         return await handleAylaConfigRequest(request);

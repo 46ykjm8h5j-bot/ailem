@@ -1,5 +1,29 @@
 import type { Dict } from "./en";
 export const tr: Dict = {
+  "data.draft":
+    "Yerel taslak · Yayıma hazır değil. İşletmeci, gizlilik iletişimi, ülkeler ve yaş kuralları, uluslararası aktarımlar, saklama ve yedekleme süreleri ile hak başvuruları henüz belirtilmedi.",
+  "data.collection":
+    "Google ile giriş ve Firebase Authentication hesabınızı tanır. Cloud Firestore kullandığınız özelliklere göre profilinizi, fotoğrafları, aile rollerini, takvimi, listeleri, sohbetleri, çocukların para kayıtlarını, konum geçmişini ve acil durum bilgilerini saklar. Cihaz fotoğraf ve ayarları önbelleğe alabilir.",
+  "data.providers":
+    "Ayla istekleri, ilgili aile bilgilerini ve sesinizi sunucu üzerinden Google Gemini’ye gönderebilir. MapLibre, Stadia Maps haritalarını gösterir. Stadia yer aramalarını ve koordinatlarla adres bulmayı da işler.",
+  "data.sharing":
+    "Paylaşım aile görünürlüğüne, özel konuşmalara ve atanmış vasi izinlerine bağlıdır. Çocuğun konumu için doğrulanmış vasi ve onay gerekir. SOS koordinatsız çalışır. Yetkili bir yetişkinin son konumu paylaşım durunca gönderilen SOS’ta kalabilir.",
+  "data.export":
+    "Hesap ayarlarından özel JSON dosyanızı indirin. Profilinizi, mesajlarınızı, varsa konum ve para kayıtlarınızı içerir. Başkalarının yanıtları ve oturum sırları dosyaya eklenmez. Dosyayı koruyun.",
+  "data.erase":
+    "Hesap kalıcı olarak silinir. Giriş, profil, konum paylaşımı, fotoğraflar, özel geçmiş, yazdığınız paylaşımlar, mesajlar ve planlar kaldırılır. Vasi bağlantıları sona erer. Önce verilerinizi indirin.",
+  "data.family":
+    "Sahipseniz üye kimliğine göre ilk uygun etkin yetişkin yeni vasi izni almadan sahip olur. Yoksa aile sahipsiz kalır. Son hesapla aile alanı kapanır. Temizlik sırasında aile erişimi durabilir.",
+  "data.shared":
+    "Diğer hesaplar, mesajlar ve bakiyeler korunur. Başkalarının defterindeki tutarlar kimliğiniz ve notlarınız olmadan kalır. Başkalarının yazdığı atıflar ve indirdiği kopyalar kalabilir.",
+  "data.agree": "Anlıyorum ve hesabımı kalıcı olarak silmek istiyorum.",
+  "data.verify": "Google ile doğrula ve sil",
+  "data.wait": "İşleniyor…",
+  "data.pending": "Tamamlandığı doğrulanmadı. Buradan kontrol edin veya silmeye devam edin.",
+  "data.failed": "İstek doğrulanamadı. Yeniden deneyin.",
+  "data.done": "Hesap silindi.",
+  "data.retention":
+    "Eski oturumların veri oluşturmasını engellemek için hesap kimliği, tamamlanma için makbuzun özeti tutulur. Bu kayıtlar, günlükler, sağlayıcı kopyaları ve yedeklerin saklama ve silme süreleri belirsizdir. Google hesabınız silinmez.",
   "m2.tasks": "Görevler",
   "m2.groceries": "Alışveriş",
   "m2.mine": "Benim",

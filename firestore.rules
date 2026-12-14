@@ -13,7 +13,8 @@ service cloud.firestore {
     // Core Identity, Validation & Membership Helper Functions
     // =========================================================================
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/accountClosures/$(request.auth.uid));
     }
 
     function isVerifiedUser() {
@@ -80,10 +81,15 @@ service cloud.firestore {
       return /databases/$(database)/documents/families/$(familyId)/memberByUid/$(uid);
     }
 
+    // Server-only barriers. No client can create, remove or read a cleanup job.
+    function unlocked(familyId) {
+      return !exists(/databases/$(database)/documents/familyClosures/$(familyId));
+    }
+
     function isFamilyMember(familyId) {
       return isVerifiedUser()
         && isValidId(familyId)
-        && exists(memberIndexPath(familyId, request.auth.uid))
+        && unlocked(familyId)
         && get(memberIndexPath(familyId, request.auth.uid)).data.status == 'active';
     }
 
@@ -1715,6 +1721,7 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/families/$(request.resource.data.family_id)/members/$(request.resource.data.member_id));
 
       allow update: if isVerifiedUser()
+        && unlocked(resource.data.family_id)
         && isValidCode(code)
         && isValidInviteCode(request.resource.data, code)
         && resource.data.get('used_at', null) == null
@@ -1748,6 +1755,7 @@ service cloud.firestore {
 
       allow create: if isVerifiedUser()
         && isValidId(familyId)
+        && unlocked(familyId)
         && isValidFamily(request.resource.data, familyId)
         && request.resource.data.created_by == request.auth.uid
         && request.resource.data.created_at == request.time
@@ -1774,6 +1782,7 @@ service cloud.firestore {
         allow create: if isOwner(userId)
           && isValidId(familyId)
           && isValidId(userId)
+          && unlocked(familyId)
           && isValidMemberIndex(request.resource.data, familyId, userId)
           && request.resource.data.status == 'active'
           && request.resource.data.updated_at == request.time
@@ -1843,12 +1852,34 @@ service cloud.firestore {
         allow update: if isVerifiedUser()
           && isValidId(familyId)
           && isValidId(memberId)
+          && unlocked(familyId)
           && isValidMember(request.resource.data, familyId, memberId)
           && request.resource.data.updated_at == request.time
           && unchangedFields(['id', 'family_id', 'created_at'])
           && (
-            // Accept invitation atomically
+            // Member updates own profile fields (display_name, nickname, about, map_color, avatar)
             (
+              resource.data.user_id == request.auth.uid
+              && isFamilyMember(familyId)
+              && memberId == myMemberId(familyId)
+              && unchangedFields(['role', 'status', 'user_id', 'relationship', 'joined_at'])
+              && onlyChangedFields(['display_name', 'nickname', 'about', 'map_color', 'avatar', 'updated_at'])
+              && (
+                request.resource.data.get('avatar', null) == null
+                || request.resource.data.avatar.kind != 'photo'
+                || (
+                  existsAfter(memberAvatarPath(familyId, memberId))
+                  && getAfter(memberAvatarPath(familyId, memberId)).data.memberId == memberId
+                  && getAfter(memberAvatarPath(familyId, memberId)).data.version == request.resource.data.avatar.photo_version
+                  && (
+                    !('avatar' in request.resource.data.diff(resource.data).affectedKeys())
+                    || getAfter(memberAvatarPath(familyId, memberId)).data.updatedAt == request.time
+                  )
+                )
+              )
+            )
+            // Accept invitation atomically
+            || (
               resource.data.status == 'invited'
               && resource.data.get('user_id', null) == null
               && unchangedFields(['role'])
@@ -1885,27 +1916,6 @@ service cloud.firestore {
               && onlyChangedFields(['status', 'updated_at'])
               && request.resource.data.status == 'removed'
             )
-            // Member updates own profile fields (display_name, nickname, about, map_color, avatar)
-            || (
-              isFamilyMember(familyId)
-              && resource.data.user_id == request.auth.uid
-              && memberId == myMemberId(familyId)
-              && unchangedFields(['role', 'status', 'user_id', 'relationship', 'joined_at'])
-              && onlyChangedFields(['display_name', 'nickname', 'about', 'map_color', 'avatar', 'updated_at'])
-              && (
-                request.resource.data.get('avatar', null) == null
-                || request.resource.data.avatar.kind != 'photo'
-                || (
-                  existsAfter(memberAvatarPath(familyId, memberId))
-                  && getAfter(memberAvatarPath(familyId, memberId)).data.memberId == memberId
-                  && getAfter(memberAvatarPath(familyId, memberId)).data.version == request.resource.data.avatar.photo_version
-                  && (
-                    !('avatar' in request.resource.data.diff(resource.data).affectedKeys())
-                    || getAfter(memberAvatarPath(familyId, memberId)).data.updatedAt == request.time
-                  )
-                )
-              )
-            )
           );
 
         allow delete: if false;
@@ -1929,6 +1939,7 @@ service cloud.firestore {
 
         allow update: if isVerifiedUser()
           && isValidId(inviteId)
+          && unlocked(familyId)
           && isValidInvitation(request.resource.data, familyId, inviteId)
           && (
             (
@@ -2295,6 +2306,7 @@ service cloud.firestore {
         allow create: if isVerifiedUser()
           && isValidId(familyId)
           && isValidId(logId)
+          && unlocked(familyId)
           && isValidAuditLog(request.resource.data, familyId, logId)
           && request.resource.data.actor_user_id == request.auth.uid
           && request.resource.data.created_at == request.time

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider, languageNames, languages } from "@/i18n";
 import { ProfileHome } from "@/features/profile/ProfileHome";
@@ -101,13 +101,10 @@ describe("Profile Area UI & Components", () => {
   it("2. Child account restrictions: role, birthday, and location sharing rows are locked", async () => {
     renderWithProviders(<ProfileHome initialRole="child" />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Əli Əliyev")).toBeInTheDocument();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText(languages.az["profile.family.roleChild"])).toBeInTheDocument();
-    });
+    // The family roster also contains the child's name and role. Check the profile card itself.
+    const heading = await screen.findByRole("heading", { name: "Əli Əliyev", level: 2 });
+    const card = within(heading.parentElement!);
+    expect(card.getByText(languages.az["profile.family.roleChild"])).toBeInTheDocument();
 
     // Locked tags "Set by a family adult"
     const lockedTags = screen.getAllByText(languages.az["profile.tag.lockedByAdult"]);
